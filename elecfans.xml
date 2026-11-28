@@ -1,4 +1,63 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[做可穿戴医疗的别找了，这款4通道AFE直接把你的需求焊死了]]></title>    <link>https://www.elecfans.com/d/8989219.html</link>    <guid>https://www.elecfans.com/d/8989219.html</guid>    <pubDate>2026-11-27 16:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989219" value="https://file1.elecfans.com/web3/M00/7C/97/wKgzfmsJOX2AX_xTAAWnsu1LwkM944.pdf"/><h1>做可穿戴医疗的别找了，这款4通道<a href="https://www.elecfans.com/tags/afe/" target="_blank"><u>AFE</u></a>直接把你的需求焊死了</h1>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[项目踩坑记录：瑞萨H8S/2138/2134 核心外设配置要点整理]]></title>    <link>https://www.elecfans.com/d/8989218.html</link>    <guid>https://www.elecfans.com/d/8989218.html</guid>    <pubDate>2026-11-27 16:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989218" value="https://file.elecfans.com/web2/M00/27/A4/poYBAGHCvJCAIPz8AFkRzWXHlY4488.pdf"/><h1>项目踩坑记录：<a href="https://www.elecfans.com/tags/瑞萨/" target="_blank"><u>瑞萨</u></a>H8S/2138/2134 核心外设配置要点整理</h1>
+<p>最近在做老款<a href="https://m.elecfans.com/v/tag/204/" target="_blank"><u>工业控制</u></a>器的固件迭代，主控用的是瑞萨上古16位<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a> H8S/2138。这颗MCU虽然老，但是工业级稳定性拉满，外设也够用，就是公开资料太少，对着官方硬件手册啃了一周，踩了无数坑，整理了核心外设的配置要点和避坑指南，给可能用到的朋友做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8989218" target="_blank">DF2134VTF10.pdf</a></p>
+<hr/>
+<h2>一、SCI（通用串行<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，就是<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a>）</h2>
+<p>H8S系列带3路SCI，支持异步（常用UART）、同步串行<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>，其中第2路还支持IrDA<a href="https://www.elecfans.com/tags/红外/" target="_blank"><u>红外</u></a>通信，工业场景组网、调试打印基本够用。</p>
+<h3>核心特性&amp;踩坑点</h3>
+<ol>
+<li><strong>异步模式（最常用）</strong>
+支持7/8位数据，1/2停止位，奇偶校验可选，波特率通过BRR<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置，官方给出的计算公式实测是准的：
+<pre><code class="language-c">BRR = (主频Hz / (64 * 波特率 * 2^(2n-1))) - 1 // n是CKS位选的<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>分频系数</code></pre>
+<p>✅ 注意：如果用外部时钟做波特率源，输入时钟频率必须是波特率的16倍，不然采样会错位。</p></li>
+<li><strong>配置步骤必看（我在这里卡了一天）</strong>
+改通信格式、波特率之前，必须先把SCR寄存器的<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>（发送使能）、RE（接收使能）位清0，等配置完成再重新置1，不然会出现连续乱码，我一开始没清直接改配置，串口吐了半小时乱码。
+发送的时候注意区分<code>TDRE（发送数据空）</code>和<code>TEND（发送完成）</code>中断：发连续帧用TDRE就行，发完最后一帧要等TEND置1再关串口，不然最后一帧会发不全。</li>
+<li><strong>接收注意</strong>
+一旦触发帧错误、奇偶错误、溢出错误，必须把所有错误标志都清0才能继续接收，不然串口会直接卡死，我做透传的时候忘了清错误标志，连续丢了几百帧数据才定位到问题。
+2138的SCI0 SCK引脚是NMOS开漏输出，要做同步通信输出时钟的话必须外接上拉<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>，我一开始没接，时钟电平只有1V左右，从机根本识别不到。</li>
+<li><strong>多机通信模式</strong>
+组网用的话可以开多机模式，通过MP位区分ID帧和数据帧，适合工业多设备挂载场景，注意ID帧的MP位要置1，数据帧置0，接收端开MPIE中断只响应匹配ID的数据就行，不用每帧都进中断，省资源。</li>
+</ol>
+<hr/>
+<h2>二、<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>资源</h2>
+<p>H8S的定时器资源挺丰富，1路16位自由运行定时器（FRT）+3路8位定时器（TMR），2138还支持定时器互联，做脉冲测量、PWM输出、时基都够用。</p>
+<h3>1. 16位FRT</h3>
+<p>带4路输入捕获、2路输出比较，是我用的最多的外设：</p>
+<ul>
+<li>输入捕获可以选上升/下降/双沿触发，适合测脉冲宽度、<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>转速，注意输入脉冲宽度至少要1.5个系统时钟周期，太短会抓不到，我测<a href="https://www.elecfans.com/tags/编码器/" target="_blank"><u>编码器</u></a>脉冲的时候一开始没注意，低速没问题，高速直接丢数。</li>
+<li>输出比较可以做固定占空比PWM，或者配合溢出中断做任意占空比输出。
+✅ 必踩坑：所有中断标志位（输入捕获、输出比较、溢出）必须<strong>先读1再写0</strong>才能清掉，直接写0无效，我一开始直接写0清标志，中断一直进，卡了半天才找到原因。
+<h3>2. 8位TMR</h3>
+<p>3路独立8位定时器，支持级联成16位用，适合做<a href="https://www.hqchip.com/app/1721" target="_blank"><u>LED</u></a>闪烁、按键扫描这种低精度时基，时钟源可以选外部输入，也可以接外部脉冲计数。</p>
+<h3>3. 2138独有：定时器互联</h3>
+<p>可以把FRT和TMR的输入输出串起来用，能实现PWM解码、同步<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>生成，我做<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>控制的时候用来生成同步钳位波形，省了外面搭逻辑电路的成本。</p></li>
+</ul>
+<hr/>
+<h2>三、PWM输出</h2>
+<p>有两类PWM外设，分别适合不同场景：</p>
+<ol>
+<li><strong>8位PWM（2138独有，16通道）</strong>
+分辨率1/256，最高载波1.25MHz@20MHz主频，适合做LED调光、风扇调速，每个通道独立配置占空比，用起来很简单。</li>
+<li><strong>14位PWM（全系列都有，2通道）</strong>
+分辨率很高，外接个RC滤波就能当廉价<a href="https://www.elecfans.com/tags/dac/" target="_blank"><u>DAC</u></a>用，输出<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>电压。
+✅ 巨坑：14位PWM的寄存器是16位的，必须整字读写，不能拆成高低字节操作，我一开始为了省事儿分字节写，输出波形乱跳了好久才反应过来。</li>
+</ol>
+<hr/>
+<h2>四、<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>WDT</h2>
+<p>2路独立看门狗，支持看门狗模式和间隔定时器模式：</p>
+<ul>
+<li>看门狗模式下溢出可以选触发复位或者NMI中断，工业场景建议直接选复位，别搞中断处理，真跑飞了中断也不一定能响应。</li>
+<li>✅ 注意喂狗操作有密码保护：写WDT寄存器的时候高字节必须写特定的密码（0x5A写计数器，0xA5写控制寄存器），不然会直接触发复位，我一开始没注意手册里的写入格式，一喂狗就复位，人都麻了。</li>
+</ul>
+<hr/>
+<h2>通用避坑汇总</h2>
+<p>最后整理几个全系列通用的坑，几乎所有外设都适用：</p>
+<ol>
+<li>所有带保护的寄存器（WDT、部分SCI寄存器）写入必须按照官方要求的格式来，不是直接写值就行，不然要么写不进去，要么直接触发异常。</li>
+<li>16位寄存器必须整字访问，不要拆成字节操作，不然大概率出问题。</li>
+<li>改任何外设配置之前，一定要先把外设的使能位清0，等配置完再重新使能，不然会出现各种玄学问题。</li>
+<li>所有外设的中断标志位，几乎都要求先读1再写0才能清除，直接写0无效，这个</li>
+</ol>]]></description></item><item>    <title><![CDATA[做可穿戴医疗的别找了，这款4通道AFE直接把你的需求焊死了]]></title>    <link>https://www.elecfans.com/d/8989219.html</link>    <guid>https://www.elecfans.com/d/8989219.html</guid>    <pubDate>2026-11-27 16:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989219" value="https://file1.elecfans.com/web3/M00/7C/97/wKgzfmsJOX2AX_xTAAWnsu1LwkM944.pdf"/><h1>做可穿戴医疗的别找了，这款4通道<a href="https://www.elecfans.com/tags/afe/" target="_blank"><u>AFE</u></a>直接把你的需求焊死了</h1>
 <p>最近在做一款24小时动态心电贴片的项目，找了快两周的<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>前端，要么功耗压不下来，要么精度够不上临床级，要么生物阻抗还要额外搭电路，直到翻到<a href="https://www.elecfans.com/tags/adi/" target="_blank"><u>ADI</u></a>这款MAX30011的简化datasheet，几乎踩中了我所有的需求点，整理下关键参数给同做生理<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>采集的同行做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8989219" target="_blank">MAX30011.pdf</a></p>
 <hr/>
 <h2>先看核心：4路生物电位通道，临床级精度够打</h2>
@@ -3006,72 +3065,4 @@ ADIS16475属于ADI的工业级IMU里性价比非常能打的一款，11mm×15mm�
 <p style="text-indent:2em;">
 	关于 IBM</p>
 <p style="text-indent:2em;">
-	IBM 是全球领先的混合云、<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>及企业服务提供商，帮助超过 175个国家和地区的客户，从其拥有的数据中获取商业洞察，简化业务流程，降低成本，并获得行业竞争优势。金融服务、电信和医疗健康等关键基础设施领域的超过 4000家政府和企业实体依靠 IBM 混合云平台和红帽 OpenShift 快速、高效、安全地实现数字化转型。IBM 在人工智能、量子计算、行业云解决方案和企业服务方面的突破性创新为我们的客户提供了开放和灵活的选择。对企业诚信、透明治理、社会责任、包容文化和服务精神的长期承诺是 IBM 业务发展的基石。</p>]]></description></item><item>    <title><![CDATA[踩过消费级IMU的坑后，我选了ADIS16495这款战术级6轴传感器]]></title>    <link>https://www.elecfans.com/d/8989400.html</link>    <guid>https://www.elecfans.com/d/8989400.html</guid>    <pubDate>2026-11-27 16:55:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989400" value="https://file1.elecfans.com/web2/M00/6A/FB/pYYBAGMlfHmAWVnAAA9OfPN1Y1o647.pdf"/><h1>踩过消费级IMU的坑后，我选了<a href="https://www.elecfans.com/tags/adi/" target="_blank"><u>ADI</u></a>S16495这款战术级6轴<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a></h1>
-<p>最近手上做户外自主巡检<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>的项目，一开始贪便宜选了某消费级6轴IMU，室外跑10分钟航位推算偏出2米，差点撞坏客户的测试设备，痛定思痛换工业级方案，翻了<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>I的选型表挖到ADIS16495这个宝藏，玩了两周啃完手册踩了几个小坑，给大家做个实打实的分享。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8989400" target="_blank">ADIS16495.pdf</a></p>
-<hr/>
-<h2>核心参数先划重点：战术级性能是真的顶</h2>
-<table>
-<thead>
-<tr>
-<th>作为ADI iMEMS系列的战术级产品，ADIS16495的参数放在工业级IMU里也是第一梯队的，我挑几个对实际开发影响最大的列：</th>
-<th>品类</th>
-<th>参数细节</th>
-<th>实际体验</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>三轴<a href="https://www.elecfans.com/tags/陀螺仪/" target="_blank"><u>陀螺仪</u></a></td>
-<td>三档量程可选±125/450/2000°/s，<br/>ADIS16495-1型号零偏稳定性0.8°/hr，<br/>轴间对齐误差±0.05°</td>
-<td>放静态桌面上测1小时，漂了不到0.7°，比我之前用的消费级IMU强100倍都不止，不用频繁做重对准</td>
-</tr>
-<tr>
-<td>三轴加速度计</td>
-<td>固定±8g量程，零偏稳定性3.2μg</td>
-<td>静态下读数波动不到1mg，做倾角测量精度都够</td>
-</tr>
-<tr>
-<td>可靠性</td>
-<td>出厂校准温度范围-40~+85℃，<br/>抗1500g<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>冲击，工作温区-40~+105℃</td>
-<td>我手滑从1米高的桌子上掉水泥地上，捡回来读数据一点问题没有，室外零下20℃的测试也没出过错</td>
-</tr>
-<tr>
-<td><a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a></td>
-<td>SPI接口，自带Data Ready中断、外部<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>输入、CRC校验</td>
-<td><a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>逻辑简单，可靠性拉满</td>
-</tr>
-</tbody>
-</table>
-<p>最绝的是它出厂已经把所有校准做满了：灵敏度、零偏、轴对齐误差、线性加速度对陀螺的偏置影响，甚至温漂补偿都给你算好了，直接读出来的数据就是准的，完全不用自己搭温箱做校准，省了我至少两周的调试时间。</p>
-<hr/>
-<h2>硬件设计踩过的坑，给大家避避雷</h2>
-<p>我一开始画板和调试的时候踩了好几个手册容易忽略的点，整理出来大家不用再踩：</p>
-<h3>1. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>设计留够余量</h3>
-<p>手册标称正常工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>89mA，但是<strong>启动瞬态电流能到250mA</strong>，我一开始选了100mA的<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>，一上电就掉电复位，换成额定电流200mA以上的LDO就好了，电源入口最好再并个100μF的陶瓷<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>稳压，避免启动压降。</p>
-<h3>2. SPI通信注意模式和速率</h3>
-<p>ADIS16495用的是<strong>SPI Mode3（CPOL=1，CPHA=1）</strong>，普通单<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>读最高支持15MHz，但是用Bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t Read批量读数据的时候最高只能到6.5MHz，我一开始Burst Read用10MHz的时钟，读出来全是错帧，降到5MHz就完全稳定了。</p>
-<h3>3. 安装扭矩一定要一致</h3>
-<p>手册要求四个安装螺丝的扭矩统一为0.28Nm（20英寸盎司），我一开始随手拧的一个紧一个松，陀螺零偏直接飘了2°/hr，后来用扭矩螺丝刀统一拧紧，误差直接回到标称值。另外不要给<a href="https://www.hqchip.com/app/1515" target="_blank"><u>连接器</u></a>施加横向力，外壳变形引入的应力会直接导致传感器零偏漂移。</p>
-<h3>4. 别浪费Data Ready引脚</h3>
-<p>默认DIO2就是Data Ready输出，每次数据更新会跳变，直接接<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的外部中断，触发了再读数据，不用轮询，效率高还不会丢数。</p>
-<hr/>
-<h2>软件调试的几个实用技巧</h2>
-<h3>1. 寄存器分页别忘切</h3>
-<p>ADIS16495的寄存器是分页设计的，操作任何寄存器之前都要先往PAGE_ID寄存器（所有页的0x00地址）写页码，我一开始找陀螺输出寄存器死活读不对，折腾了半天才发现没切到Page0，新手特别容易忽略这个点。</p>
-<h3>2. Burst Read是效率神器</h3>
-<p>不用单个寄存器挨个读，发一个0x7C00的Burst Read命令，就能一次性把所有陀螺、加速度计、温度、时间戳、CRC值全读回来，比单个读快3倍以上，自带的CRC还能校验数据正确性，我现在1ms读一次全量数据，稳得很。</p>
-<h3>3. 自带偏置校准功能省大事</h3>
-<p>如果对零偏要求更高，直接把设备放在稳定的水平面上，给GLOB_CMD寄存器的Bit0写1，它会自己平均一段时间的传感器数值，把零偏补偿值写到用户校准寄存器里，比自己在MCU里算平均方便太多。</p>
-<h3>4. <a href="https://www.elecfans.com/tags/滤波器/" target="_blank"><u>滤波器</u></a>直接用预设的就行</h3>
-<p>自带4组FIR滤波器，默认是300Hz和100Hz的低通，振动大的场景直接切100Hz的组，写FILTR_BNK寄存器就行，不用自己算滤波器系数。另外它还自带delta angle和delta velocity输出，做航位推算的时候不用自己积分，省MCU算力。</p>
-<hr/>
-<h2>选型参考：哪些项目适合用它？</h2>
-<p>如果你做的是以下这类项目，ADIS16495绝对是性价比很高的选择：</p>
-<ul>
-<li><a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>组合导航、<a href="https://www.elecfans.com/v/tag/12732/" target="_blank"><u>无人机</u></a>飞控、无人车航位推算</li>
-<li><a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>、机械臂的姿态稳定控制</li>
-<li>测绘设备、<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>吊舱的惯性稳定</li>
-<li>需要在宽温、高振动工业环境下工作的姿态测量项目</li>
-</ul>
-<p>它的价格确实比消费级IMU高不少，但省下的校准时间、后期维护成本，还有稳定性带来的产品可靠性提升，算下来反而更划算。如果是做玩具、手环这类对成本敏感、精度要求低的项目就不用考虑了，没必要。</p>
-<p>最近有没有用过什么好用的工业级IMU？或者用ADIS16495的时候踩过什么坑？评论区一起聊聊~</p>]]></description></item>  </channel></rss>
+	IBM 是全球领先的混合云、<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>及企业服务提供商，帮助超过 175个国家和地区的客户，从其拥有的数据中获取商业洞察，简化业务流程，降低成本，并获得行业竞争优势。金融服务、电信和医疗健康等关键基础设施领域的超过 4000家政府和企业实体依靠 IBM 混合云平台和红帽 OpenShift 快速、高效、安全地实现数字化转型。IBM 在人工智能、量子计算、行业云解决方案和企业服务方面的突破性创新为我们的客户提供了开放和灵活的选择。对企业诚信、透明治理、社会责任、包容文化和服务精神的长期承诺是 IBM 业务发展的基石。</p>]]></description></item>  </channel></rss>
