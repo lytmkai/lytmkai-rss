@@ -1,4 +1,168 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[意法半导体推出全新直接飞行时间传感器VL53LB]]></title>    <link>https://www.elecfans.com/d/8989549.html</link>    <guid>https://www.elecfans.com/d/8989549.html</guid>    <pubDate>2026-11-27 17:42:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[瑞萨RA6M5 PQC联调验证指南]]></title>    <link>https://www.elecfans.com/d/8989536.html</link>    <guid>https://www.elecfans.com/d/8989536.html</guid>    <pubDate>2026-11-27 17:39:00</pubDate>    <description><![CDATA[<p>
+	 <strong>前言</strong></p>
+<p>
+	上一篇，我们介绍了RX72N的跨App中断响应。这一期换一个主题：在RA6M5上运行后量子密码<a href="https://m.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>，并与<a href="https://m.elecfans.com/v/tag/1247/" target="_blank"><u>电脑</u></a>端的<a href="https://www.elecfans.com/tags/python/" target="_blank"><u>Python</u></a>程序进行交互验证。</p>
+<p>
+	PQC是Post-Quantum Cryptography的缩写，即后量子密码。这类算法面向量子计算带来的密码安全威胁设计，可以在常规计算设备上运行。本例选择ML-KEM-512和ML-DSA-44，分别演示共享秘密的建立，以及签名和验签。</p>
+<p>
+	我们先简单了解两个算法的分工，再沿用原RE<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>ME的工程配置、串口交互和运行步骤，看看<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>与Python怎样完成联调。</p>
+<p>
+	<strong>一、本期例程要验证什么</strong></p>
+<p>
+	   <img src="https://file1.elecfans.com/web3/M00/7C/96/wKgzfWsJUEqAUc5eAACKt0MUyrM062.jpg" alt="141d772a-e888-11f1-a3b8-92fbcf53809c.jpg"/></p>
+<p>
+	ML-KEM与ML-DSA分别对应NIST FIPS 203、FIPS 204标准。本例把两段流程接在一起，便于观察不同实现之间的数据是否兼容；原始终端截图保留在文末。</p>
+<p>
+	<strong>二、开发环境</strong></p>
+<p>
+	目标板为EK-RA6M5，MCU型号 R7FA6M5BH3CFC。工程保留了mbed crypto示例的基础结构，通过PSA Crypto风格的<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>调用PQC功能。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7C/9F/wKgzfmsJUEqAUnsdAADP9M8ztIY904.jpg" alt="147b91ac-e888-11f1-a3b8-92fbcf53809c.jpg"/></p>
+<p>
+	<strong>三、ML-KEM与ML-DSA的处理流程</strong></p>
+<p>
+	<strong>1、ML-KEM：双方得到相同的共享秘密</strong></p>
+<p>
+	核心函数是src/hal_entry.c中的 psa_mlkem512_python_exchange_example()。MCU设置ML-KEM-512的密钥属性后，调用psa_genera<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>_key()生成临时密钥对，再通过psa_export_public_key()导出公钥，发送给Python。</p>
+<p>
+	Python使用quantcrypt的MLKEM_512，将收到的公钥作为输入进行封装：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+cipher_text, shared_secret = kem.encaps(mcu_public_key)</pre>
+<p>
+	</p>
+<p>
+	这一步生成密文cipher_text和Python端的shared_secret。Python将密文发回MCU；MCU使用自己的私钥调用psa_decapsulate()，得到另一份共享秘密。</p>
+<p>
+	为直观验证结果，MCU在本例中导出这32字节并通过串口发回。Python将它与本地结果逐字节比较，一致时打印MATCH!。每次生成的新密钥不同，共享秘密的具体十六进制值也会变化。</p>
+<p>
+	<strong>2、ML-DSA：对共享秘密签名并验签</strong></p>
+<p>
+	完成KEM交互后，MCU另外生成一对ML-DSA-44密钥。随后调用psa_sign_message()，以MCU得到的32字节共享秘密为待签名消息，再导出签名公钥。</p>
+<p>
+	MCU将公钥和签名发送给Python。<a href="https://bbs.elecfans.com/zhuti_1184_1.html" target="_blank"><u>上位机</u></a>使用本地计算的shared_secret作为消息进行验证，源码中的调用为：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+is_valid = dss.verify(mcu_public_key, shared_secret,
+
+
+          signature, raises=False)</pre>
+<p>
+	</p>
+<p>
+	返回True时，脚本打印SUCCESS! Signature verified.。这里KEM密钥对与签名密钥对分别生成，公钥也分两次传输，阅读日志时要区分所在阶段。</p>
+<p>
+	<strong>3、对照数据长度检查交互</strong></p>
+<p>
+	 <img src="https://file1.elecfans.com/web3/M00/7C/96/wKgzfWsJUEuAbVC7AABncy9NiVI561.jpg" alt="14d6197e-e888-11f1-a3b8-92fbcf53809c.jpg"/></p>
+<p>
+	这些长度也出现在原结果截图中。它们有助于确认读取的数据是否完整；算法名中的512、44表示所选参数集，不能直接当作串口数据的字节数。</p>
+<p>
+	<strong>四、连接串口并理解传输顺序</strong></p>
+<p>
+	<strong>1、使用EK-RA6M5对应的串口</strong></p>
+<p>
+	原README的硬件段落写成了RZ/T2L <a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>K，Python/readme.txt也保留了RA8M2工程名称；本文按实际配置统一为EK-RA6M5。</p>
+<p>
+	工程使用g_<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>uart</u></a>7，115200 bit/s、8-N-1，配置中的TXD7为P613，RXD7为P614。按板卡连线与跳线确认J-Link虚拟串口确实连接到这一路UART，再在设备管理器中查找对应COM号。</p>
+<p>
+	MCU的APP_PRINT()调试信息输出到SEGGER RTT，算法数据和握手字节通过UART7收发。运行Python时，应关闭占用同一COM口的终端工具，以免打开<a href="https://www.hqchip.com/app/1808" target="_blank"><u>端口</u></a>失败或干扰数据。</p>
+<p>
+	<strong>2、按<a href="https://www.hqchip.com/app/1703" target="_blank"><u>AC</u></a>K与长度字段逐步收发</strong></p>
+<p>
+	src/comms.c封装串口发送与接收。交互由Python先发单字节ACK启动，ACK=0x01，NAK=0x00；变长数据的长度使用两个字节，高字节在前。主要数据流如下：</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7C/9F/wKgzfmsJUEuAM4b9AACvI1fJpmU370.jpg" alt="152f4256-e888-11f1-a3b8-92fbcf53809c.jpg"/></p>
+<p>
+	这些数据之间还穿插ACK确认，不能只把表内数据直接拼接发送。直接运行配套pqc_test.py，便可按MCU预期的顺序完成握手、封装、比较和验签。</p>
+<p>
+	<strong>3、找到当前运行的代码入口</strong></p>
+<p>
+	hal_entry()完成平台与密码库初始化后，打开<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>通道并调用上述联调函数。文件中还保留AES、RSA等基础测试，以及其他PQC测试函数，但相关调用被#if0关闭，本篇围绕实际启用的MCU+Python流程展开。</p>
+<p>
+	comms.h、crypto_ep.h和configura<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>on.xml可分别用于查找<a href="https://m.elecfans.com/v/tag/13179/" target="_blank"><u>通信接口</u></a>、示例定义和FSP配置。修改算法参数集时，需要同步检查MCU缓冲区、数据长度及Python使用的算法。</p>
+<p>
+	<strong>五、导入工程并运行Python</strong></p>
+<p>
+	导入时确认PQC与mbed crypto等组件可用，再生成工程内容。压缩包中保留了应用源文件、配置和已有构建输出，首次重新构建仍需要匹配的组件包与生成代码。</p>
+<p>
+	<strong>1、生成、编译与下载MCU工程</strong></p>
+<p>
+	在e²studio导入ra6m5_mbed_crypto_2026_0326，确认FSP 6.4.0、对应PQC组件与编译器版本。执行Generate Project Content，补齐所需组件与生成文件，再Build并下载到EK-RA6M5。</p>
+<p>
+	若提示缺少PQC头文件或库，先检查组件安装及生成结果，并核对工程中的库搜索路径是否仍指向作者电脑目录。完成构建后启动Debug/Run，使MCU进入等待Python握手的阶段。</p>
+<p>
+	<strong>2、在Python目录创建虚拟环境</strong></p>
+<p>
+	打开Windows命令提示符，进入工程的Python文件夹。该目录包含pqc_test.py和requirements.txt，按原说明创建并激活虚拟环境：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+python -m venv virt_pqc
+
+
+.virt_pqcScriptsactivate.bat
+
+
+python -m <a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>pi</u></a>p install -r requirements.txt</pre>
+<p>
+	</p>
+<p>
+	requirements.txt已固定本例使用的四项依赖版本。安装完成后，使用设备管理器查到的端口运行脚本，例如：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+python pqc_test.py -c COM22</pre>
+<p>
+	</p>
+<p>
+	COM22是命令示例，原截图使用的是COM38，操作时都应换成本机对应的实际端口。</p>
+<p>
+	<strong>3、等待结果并结束验证</strong></p>
+<p>
+	观察脚本依次打印公钥、密文、共享秘密和签名阶段的信息。一次联调结束后，若要重新验证，重新启动MCU应用，再运行Python，确保两端从同一轮握手开始。退出虚拟环境可执行：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+deactivate</pre>
+<p>
+	</p>
+<p>
+	若停在长度接收或出现读取不足，先确认端口、MCU运行状态与协议阶段。Python的串口读取超时设为5秒；MCU通信函数中的GPT启动语句目前被注释，不能假定MCU会自动超时恢复。扩展脚本时，应检查实际收满的字节数再解析长度字段。</p>
+<p>
+	<strong>六、对照原图检查结果</strong></p>
+<p>
+	下面保留原README的完整终端截图。图中可以看到800字节KEM公钥、768字节密文、32字节共享秘密及MATCH!，随后进入签名公钥与签名长度的接收阶段：</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7C/9F/wKgzfmsJUEuAHykUAAK-6IUANaQ911.png" alt="158bcd78-e888-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	原图截取到签名长度2420字节，没有显示最终验签提示。实际运行时，还需要继续确认出现SUCCESS! Signature verified.，才能判断本轮签名验证成功；仅有长度日志不足以说明验签通过。</p>
+<p>
+	本例为了比较结果，会将共享秘密明文回传并打印。它演示了算法与串口联调，尚未建立业务数据的加密通道或公钥信任关系，应用设计时需要结合具体协议继续完善。</p>
+<p>
+	<strong>总结</strong></p>
+<p>
+	通过这个例程，我们可以分别观察“双方得到相同共享秘密”和“签名通过验证”两个结果，再把MCU的PSA接口、Python算法调用和串口收发对应起来，作为学习RA6M5 PQC集成与互操作验证的起点。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/78/FC/wKgzfWr3ySCAFiQHAAKdW4CDCII518.png" alt="15eb48b6-e888-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	下载地址：固件和软件 | 设计资源 | RA MCU | RZ MPU | <a href="https://www.elecfans.com/tags/瑞萨/" target="_blank"><u>瑞萨</u></a>RA | 瑞萨RZ | RA生态社区</p>
+<p>
+	下载资料：RA6M5 ML-KEM-512 与 ML-DSA-44 联调验证工程</p>
+<p>
+	原文件名：ra6m5_mbed_crypto_2026_0326 (2).zip</p>]]></description></item><item>    <title><![CDATA[意法半导体推出全新直接飞行时间传感器VL53LB]]></title>    <link>https://www.elecfans.com/d/8989549.html</link>    <guid>https://www.elecfans.com/d/8989549.html</guid>    <pubDate>2026-11-27 17:42:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
 	全新dToF<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>的测距范围超过8米，支持视场内多目标检测</p>
 <p style="text-indent:2em;">
 	紧凑的一体化设计，尺寸较上一代缩小30%，适用于<a href="https://m.elecfans.com/v/tag/11230/" target="_blank"><u>智能手机</u></a>、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>和工业系统</p>
@@ -2869,40 +3033,4 @@ VDD供电是3.0~3.6V，正常工作<a href="https://www.elecfans.com/tags/电流
 <li>动中通天线、<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>吊舱的稳定平台，轴对准误差小，动态响应够</li>
 </ul>
 <hr/>
-<p>最后说句实在话，之前做分立IMU方案，光校准、标定、应力测试的功夫，换成这个片子早就把整个项目调完了，除了贵点真的没毛病。有没有用过同款的朋友？评论区聊聊你们还踩过什么奇怪的坑~</p>]]></description></item><item>    <title><![CDATA[实测分享：工业级高性价比IMU ADIS16467调坑指南]]></title>    <link>https://www.elecfans.com/d/8989313.html</link>    <guid>https://www.elecfans.com/d/8989313.html</guid>    <pubDate>2026-11-27 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989313" value="https://file1.elecfans.com/web2/M00/5A/79/poYBAGLrssSABthGAAu859RkdWs162.pdf"/><h1>实测分享：工业级高性价比IMU <a href="https://www.elecfans.com/tags/adi/" target="_blank"><u>ADI</u></a>S16467调坑指南</h1>
-<p>最近帮项目组做农业<a href="https://www.elecfans.com/tags/自动驾驶/" target="_blank"><u>自动驾驶</u></a>农机的导航单元选型，前前后后试了五六款工业级<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a> IMU，最后定了<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>I的ADIS16467，用了快俩月调通了，今天抽点空把这颗料的实装经验整理出来，给有同类需求的弟兄们避避坑。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8989313" target="_blank">ADIS16467.pdf</a></p>
-<h2>一、这颗IMU到底适合啥场景？</h2>
-<p>先给大家划个定位，它不属于消费级（比如BMI088这类），也不是贵上天的战术级光纤IMU，属于工业级高性价比的中间档：</p>
-<ul>
-<li>比消费级IMU精度高、温漂小、出厂校准全，适合对可靠性要求高的工业场景</li>
-<li>比光纤IMU便宜至少一个数量级，量产能扛得住成本
-我们测下来比较适配的场景：自动驾驶农机/工程<a href="https://www.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>、<a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>、AGV导航、动中通<a href="https://bbs.elecfans.com/zhuti_rf_1.html" target="_blank"><u>天线</u></a>稳定、<a href="https://www.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>/AR动捕，还有需要短时间GNSS失锁仍能保持定位精度的移动设备。</li>
-</ul>
-<h2>二、用下来最打动我的几个核心优势</h2>
-<p>参数大家翻datasheet都能看到，我只讲实际项目里真的有用的点：</p>
-<h3>1. 零偏稳定性够打，短时间失锁也不飘</h3>
-<p>我们选的是-1型号，<a href="https://www.elecfans.com/tags/陀螺仪/" target="_blank"><u>陀螺仪</u></a>零偏稳定性2°/hr，加速度计13μg的运行零偏。做组合导航测试的时候，<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>隧道遮挡GNSS<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>30秒，定位误差能控制在1米以内，姿态误差小于0.1°，比之前用的某国产10°/hr的IMU好太多，完全满足我们的需求。如果不需要这么<a href="https://m.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>，还有-2（±500°/s量程，6°/hr零偏）、-3（±2000°/s量程，8°/hr零偏）可选，适配高速运动的场景。</p>
-<h3>2. 出厂全校准，省了我半个月调试时间</h3>
-<p>之前用分立的陀螺仪+加速度计方案，自己要做温漂校准、轴对准校准，光校准夹具就花了好几千，校准流程跑下来至少两周。这颗ADI出厂就把-40℃~+85℃全温段的灵敏度、零偏、轴对准（误差小于0.05°）、陀螺仪线性加速度补偿、加速度计敲击点校准全做好了，拿过来焊上直接读数据就准，校准这部分的工作量直接省了90%，这点真的爽。</p>
-<h3>3. <a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>对<a href="https://bbs.elecfans.com/group_1121" target="_blank"><u>嵌入式</u></a>太友好了</h3>
-<p>标准SPI接口，最高2MHz<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>，还有DataReady引脚，接<a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM32</u></a>或者<a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>FPGA</u></a>直接连就行，不用额外电平转换，3.3V单供电，正常工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>才55mA，低功耗场景也能凑合用。
-最贴心的是自带delta angle、delta velocity输出，不用自己在<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>上做积分，直接把数据喂给导航<a href="https://m.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>就行，省了不少算力，我们用M4内核的MCU跑组合导航，算力还剩一半多。</p>
-<h3>4. 真的耐造，工业场景抗造性拉满</h3>
-<p>2000g的抗冲击等级不是吹的，上次装机的时候手滑，整个模块从1米高的工作台掉水泥地上，捡回来测零漂、精度啥的一点没变，要是换之前用的某款IMU，掉地上直接偏0.2°，返厂校准花了我半个月。工作温度范围-40℃~+105℃，我们放高低温箱跑了72小时，温漂不到0.03°/hr，完全满足户外作业要求。</p>
-<h2>三、调试踩过的坑，大家别再踩了</h2>
-<p>重点来了，全是我实打实踩过的坑，至少帮大家省两三天调试时间：</p>
-<ol>
-<li><strong>SPI模式别搞错</strong>：一开始我按普通SPI Mode0配，读出来全是乱码，翻了半天才发现datasheet要求是SPI Mode3，CPOL=1，CPHA=1，MSB先出，16位帧。还有bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t读模式下SPI时钟不能超过1MHz，之前我设成2MHz，读出来的校验和一直错，改到1MHz就正常了。</li>
-<li><strong>上电/复位要等够时间</strong>：datasheet写的上电启动时间259ms，一开始我上电100ms就开始读数据，全是错的，后来加了300ms的启动等待就正常了，软件复位之后也要等至少200ms再发指令。</li>
-<li><strong>滤波配置按需调</strong>：默认是不开FIR滤波的，噪声会大一点，如果不需要2kHz的最高刷新率，建议把DEC_RA<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>设大点，或者开Bartlett滤波，我现在设的DEC_RATE=19，输出100Hz数据，噪声比默认小了一半多，零漂也更稳。</li>
-<li><strong>装机后一定要做一次静态零偏校准</strong>：虽然出厂校准很准，但装到整机上之后会有安装应力带来的偏置，直接用它自带的NULL_CNFG<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>，设好平均时间，发个GLOB_CMD的偏置更新指令就行，比自己写代码算平均省事儿。</li>
-<li><strong>多<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>同步选对模式</strong>：要和GNSS、相机时间同步的话，建议用Sca<a href="https://www.hqchip.com/app/1721" target="_blank"><u>led</u></a> Sync模式接GPS的PPS信号，我们实测时间同步误差小于10μs，组合导航的融合精度提升特别明显。</li>
-</ol>
-<h2>四、最后给大家的选型建议</h2>
-<ul>
-<li>对精度要求高、角速度不大的场景（比如自动驾驶农机、AGV、<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>），直接选-1型号，性价比最高</li>
-<li>做<a href="https://www.elecfans.com/v/tag/12732/" target="_blank"><u>无人机</u></a>、高速转动设备，量程不够的话选-2或者-3型号，精度稍差但也远优于消费级IMU</li>
-<li>只是做普通体感、消费级产品的话，这颗料有点贵，选消费级IMU就行</li>
-<li>调试阶段直接买官方的ADIS16IMU4/<a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>Z breakout板，接EVAL-ADIS2直接就能看数据，不用自己画测试板，省时间</li>
-</ul>
-<p>最近刚把这颗IMU和GPS、轮速计的组合导航调通，要是有弟兄们调的时候碰到啥问题，评论区留言，我有空就回。</p>]]></description></item>  </channel></rss>
+<p>最后说句实在话，之前做分立IMU方案，光校准、标定、应力测试的功夫，换成这个片子早就把整个项目调完了，除了贵点真的没毛病。有没有用过同款的朋友？评论区聊聊你们还踩过什么奇怪的坑~</p>]]></description></item>  </channel></rss>
