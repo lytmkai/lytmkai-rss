@@ -1,4 +1,360 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[瑞萨RA6M5 PQC联调验证指南]]></title>    <link>https://www.elecfans.com/d/8989536.html</link>    <guid>https://www.elecfans.com/d/8989536.html</guid>    <pubDate>2026-11-27 17:39:00</pubDate>    <description><![CDATA[<p>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[瑞萨DA14535 UART RX唤醒配置应用笔记]]></title>    <link>https://www.elecfans.com/d/8989526.html</link>    <guid>https://www.elecfans.com/d/8989526.html</guid>    <pubDate>2026-11-27 17:36:00</pubDate>    <description><![CDATA[<p>
+	<strong>DA14535通过<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a> RX引脚从扩展睡眠唤醒：配置与设计指南</strong></p>
+<p>
+	适用范围：DA14535、<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K6.0.24；基于原版Proximity Reporter、Sleep Mode或其他SDKBLE应用进行开发。</p>
+<p>
+	本文说明如何将UART RX引脚同时用作扩展睡眠唤醒源，并在唤醒后恢复串口接收。内容不依赖具体产品的引脚分配、BLE服务或业务协议。</p>
+<p>
+	本文以Ex<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>nded Sleep（扩展睡眠）为目标，不是UART Boot、Deep Sleep或Hiberna<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>on的配置教程。代码为集成片段，需与原工程的初始化、接收队列和睡眠管理合并；不是可直接替换整个应用的完整工程。<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>和回调顺序已按本地SDK6.0.24源码核对，具体板卡仍须完成时序和功耗验证。</p>
+<p>
+	<strong>文档校验：</strong><a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>恢复、UART配置、睡前判断及睡眠准备函数片段，已使用原版ProximityReporter的DA14535头文件环境通过<a href="https://www.hqchip.com/app/1378" target="_blank"><u>Arm</u></a> Com<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>pi</u></a>ler6.19语法检查。自定义应用<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>采用声明占位；此检查不代替完整工程链接或板级测试。</p>
+<p>
+	<strong>01</strong><strong>原理：用GPIO唤醒</strong></p>
+<p>
+	<strong>再用UART接收</strong></p>
+<p>
+	扩展睡眠期间，不能假定UART<a href="https://m.hqchip.com/app/1847" target="_blank"><u>接收器</u></a>仍能接收并保存外部发送的字节。通常采用以下方法：</p>
+<p>
+	1.正常运行时，将RX引脚配置为UART RX。</p>
+<p>
+	2.准备进入扩展睡眠时，为同一引脚配置Wake-up Controller，并切换为GPIO输入。</p>
+<p>
+	3.外部主机在RX线上产生有效唤醒<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>。</p>
+<p>
+	4.系统恢复后，在periph_init()路径恢复时钟、UART、引脚复用和接收操作。</p>
+<p>
+	5.UART就绪后，接收正式数据；事务结束后才允许再次进入扩展睡眠。</p>
+<p>
+	这不是“UART在睡眠中收到了第一个字节”。触发唤醒的字节可能丢失，或只收到一部分。可靠<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>需要发送端配合提供唤醒前导、握手或重传机制。</p>
+<p>
+	GPIO唤醒、UART可接收、BLE可处理事件，是三个不同条件，不能相互替代。</p>
+<p>
+	<strong>02</strong><strong>从原版SDK工程开始</strong></p>
+<p>
+	可选起点：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+projects/target_apps/ble_examples/prox_reporter/
+projects/target_apps/ble_examples/ble_app_sleepmode/</pre>
+<p>
+	</p>
+<p>
+	在<a href="https://www.elecfans.com/tags/keil/" target="_blank"><u>Keil</u></a>中选择<strong>DA14535</strong>目标。原版DA14535目标同时定义__DA14531__和__DA14535__，因此部分公共SDK实现位于__DA14531__条件分支内；不能仅根据宏名称判断这段代码与</p>
+<p>
+	DA14535无关。</p>
+<p>
+	<strong>2.1主要修改位置</strong></p>
+<table style="border-collapse:collapse;margin-bottom:10px;"><tbody><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(43,62,155);padding:0px;" width="30%">
+				<strong>文件或位置</strong></td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(43,62,155);padding:0px;" width="69%">
+				<strong>配置内容</strong></td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				src/config/user_periph_setup.h</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				UART实例、RX/TX引脚、波特率及FIFO参数</td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				src/platform/user_periph_setup.c</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				引脚预留、引脚复用、 periph_init()中的UART恢复</td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				src/config/user_callb<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</u></a>k_config.h</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				挂接主循环、睡前和睡眠准备回调</td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				应用源码，如user_proxr.c/<br/>
+				user_sleepmode.c</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				唤醒事件、RX/TX回调、接收队列和事务状态</td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				src/config/user_config.h</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				默认睡眠模式</td>
+		</tr><tr><td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="30%">
+				src/config/da14535_config_<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>vanced.h</td>
+			<td style="border-width:1px;border-color:rgb(255,255,255);border-style:solid;background-color:rgb(246,247,255);padding:0px;" width="69%">
+				代码位置、<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>保持配置等</td>
+		</tr></tbody></table><p>
+	保留原工程的<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>初始化、patch_func()、引脚锁存、BLE初始化和已有回调。一般不需要修改共享SDK驱动。</p>
+<p>
+	<strong>2.2先确定睡眠方式和RAM保持</strong></p>
+<p>
+	对于代码驻留RAM、唤醒后继续执行的扩展睡眠应用，常见配置为：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+staticconstsleep_state_tapp_default_sleep_mode = ARCH_EXT_SLEEP_ON;</pre>
+<p>
+	</p>
+<p>
+	注意SDK API的参数含义：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+arch_set_extended_sleep(false);/* 扩展睡眠，不启用 OTP copy */
+arch_set_extended_sleep(true);/* 扩展睡眠，启用 OTP copy 模式 */</pre>
+<p>
+	</p>
+<p>
+	这里的true不是普通的“使能睡眠”开关。应依据原工程的代码存放方式和RAM保持方案选择，不要为实现UART唤醒而随意启用OTP copy。</p>
+<p>
+	跨睡眠需要保存的状态、RX缓冲区、队列和回调依赖数据，必须位于实际保持的RAM中。例如，SDK的__SECTION_ZERO("retention_mem_area0")可用于需要保持的变量，但仍应检查链接映射和RAM保持配置。static本身不代表掉电保持。</p>
+<p>
+	<strong>03</strong><strong>引脚与Wake-up Controller配置</strong></p>
+<p>
+	<strong>3.1选择可用RX引脚</strong></p>
+<p>
+	本文使用下列符号，不指定固定板级引脚：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+APP_UART_RX_PORT
+APP_UART_RX_PIN
+APP_UART_TX_PORT
+APP_UART_TX_PIN</pre>
+<p>
+	</p>
+<p>
+	在user_periph_setup.h中将它们定义为实际的GPIO_PORT_0、GPIO_PIN_x。选择引脚时应检查：</p>
+<p>
+	是否与SWD、SPI Flash、按键、<a href="https://m.hqchip.com/app/1721" target="_blank"><u>LED</u></a>或其他外设冲突。</p>
+<p>
+	是否用于低速晶振；例如启用XTAL32K时，原SDK会检查相关引脚占用。</p>
+<p>
+	是否具有默认复位功能；如果必须复用该引脚，应先按硬件设计处理复位功能。</p>
+<p>
+	外部主机和DA14535是否共地，电平是否匹配；不能直接连接<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>-232电平。</p>
+<p>
+	UART空闲态是否保持高电平；主机断电或未连接时不要让RX悬空。</p>
+<p>
+	以下以<strong>UART1</strong>为例。使用UART2时，需要同步替换UART实例和引脚功能标识，并检查是否与CFG_PRINTF_UART2日志输出冲突。</p>
+<p>
+	在GPIO_reservations()中添加：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+RESERVE_GPIO(APP_UART_TX, APP_UART_TX_PORT, APP_UART_TX_PIN, PID_UART1_TX);
+RESERVE_GPIO(APP_UART_RX, APP_UART_RX_PORT, APP_UART_RX_PIN, PID_UART1_RX);</pre>
+<p>
+	</p>
+<p>
+	在set_pad_functions()中配置正常运行时的功能：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+GPIO_ConfigurePin(APP_UART_TX_PORT, APP_UART_TX_PIN,
+OUTPUT, PID_UART1_TX,false);
+GPIO_ConfigurePin(APP_UART_RX_PORT, APP_UART_RX_PIN,
+INPUT_PULLUP, PID_UART1_RX,false);</pre>
+<p>
+	</p>
+<p>
+	不要在引脚预留表中把同一个RX引脚分别作为UART和GPIO重复预留；睡前的功能切换是运行时操作。</p>
+<p>
+	<strong>3.2选择唤醒通道，避免覆盖原示例按键</strong></p>
+<p>
+	原示例可能已经通过wkupct_register_callback()使用第一个唤醒通道。若第二个通道空闲，可为UART RX使用：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+wkupct2_register_callback(app_uart_wakeup_cb);</pre>
+<p>
+	</p>
+<p>
+	准备睡眠时配置：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+wkupct2_enable_irq(
+WKUPCT_PIN_SELECT(APP_UART_RX_PORT, APP_UART_RX_PIN),
+WKUPCT_PIN_POLARITY(APP_UART_RX_PORT, APP_UART_RX_PIN,
+WKUPCT_PIN_POLARITY_LOW),
+1,/* 一次有效事件触发；这里传事件数，不是寄存器编码 */
+0/* 不使用按键式硬件消抖 */
+);</pre>
+<p>
+	</p>
+<p>
+	SDK的WKUP_QUADEC_Handler()会处理并清除相应唤醒中断，随后关闭该通道的中断使能，再调用用户回调。<strong>因此，下次睡眠前需要重新使能唤醒通道。</strong>通常不要在用户回调里替代SDK重写整个中断处理函数，也不要无条件清除共享NVIC中断。</p>
+<p>
+	如果两个通道都已被使用，需要重新分配或统一管理，而不是直接覆盖已有回调。</p>
+<p>
+	<strong>3.3共享参数与脉宽限制</strong></p>
+<p>
+	两个唤醒通道并非完全独立：消抖值及事件比较值为共享配置。原按键代码若重新设置消抖时间或事件数，可能改变UART RX唤醒条件。需要统一配置，必要时将按键消抖移到软件中。</p>
+<p>
+	此外，数据手册要求有效GPIO脉冲满足至少两个低功耗时钟周期的宽度。deb_time=0只是取消消抖，不等于可以可靠检测任意短脉冲。依据为DA14535数据手册第18章。</p>
+<p>
+	</p>
+<p>
+	<strong>04</strong><strong>每次唤醒都恢复UART</strong></p>
+<p>
+	<strong>4.1为什么恢复位置选periph_init()</strong></p>
+<p>
+	本地SDK6.0.24的arch_main.c中，扩展睡眠返回路径按以下顺序执行：</p>
+<p>
+	从__WFI()返回。</p>
+<p>
+	执行arch_resume_from_sleep()。</p>
+<p>
+	DA14535公共路径调用periph_init()。</p>
+<p>
+	执行app_resume_from_sleep用户钩子。</p>
+<p>
+	主循环恢复全局中断，随后处理待决中断。</p>
+<p>
+	因此，应在periph_init()中完成UART的硬件恢复和RX重新启动，不能只在上电时初始化一次。</p>
+<p>
+	也不要在唤醒回调中再次无条件调用periph_init()：本版本SDK已调用过，再次初始化可能清掉刚收到的数据或重新设置正在发送的UART。</p>
+<p>
+	<strong>4.2先恢复正确的时钟</strong></p>
+<p>
+	SDK的睡前优化路径可能切换到RC32M，而BLE的恢复路径会切回晶振时钟。<strong>仅由GPIO唤醒时，不能假定BLE的这段恢复逻辑已经执行。</strong>syscntl_use_highest_amba_clocks()恢复总线分频，不等价于完成晶振时钟源选择。</p>
+<p>
+	在初始化UART、接收正式数据之前，应确认XTAL32M已就绪且完成切换。下列DA14535片段展示正常硬件条件下的顺序：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+staticvoidapp_uart_restore_clock(void)
+{
+if(!GetBits16(CLK_CTRL_REG, RUNNING_AT_XTAL32M))
+{
+SetBits16(CLK_CTRL_REG, XTAL32M_DISABLE,0);
+while(!GetBits16(SYS_STAT_REG, XTAL32M_SETTLED) ||
+!GetBits16(SYS_STAT_REG, XTAL32M_TRIM_READY))
+{
+__NOP();
+}
+SetBits16(CLK_CTRL_REG, SYS_CLK_SEL,0);
+while(!GetBits16(CLK_CTRL_REG, RUNNING_AT_XTAL32M))
+{
+__NOP();
+}
+}
+syscntl_use_highest_amba_clocks();
+}</pre>
+<p>
+	</p>
+<p>
+	涉及头文件包括datasheet.h和syscntl.h。晶振状态及选择位见<strong>DA14535数据手册第10章、CLK_CTRL_REG和SYS_STAT_REG</strong>。</p>
+<p>
+	</p>
+<p>
+	上述等待不是固定延时，也不是dummy字节计数。量产实现应按系统安全策略增加有界等待及晶振失败处理；超时后不能继续宣称UART已就绪。不要在关中断的恢复路径中长时间打印或等待外部应答。若使用自定义系统分频或时钟管理，应将UART恢复纳入统一时钟管理，避免与其他外设配置冲突。</p>
+<p>
+	<strong>4.3初始化UART，</strong><strong>并重新注册所有使用的回调</strong></p>
+<p>
+	需要包含uart.h、gpio.h、wkupct_quadec.h，睡眠控制使用arch_api.h。以下配置以115200、8N1、无流控为例，方便完成初次功能验证，不代表最高吞吐量配置：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+staticconstuart_cfg_tapp_uart_cfg = {
+.baud_rate = UART_BAUDRATE_115200,
+.data_bits = UART_DATABITS_8,
+.parity = UART_PARITY_NONE,
+.stop_bits = UART_STOPBITS_1,
+.auto_flow_control = UART_AFCE_DIS,
+.use_fifo = UART_FIFO_EN,
+.tx_fifo_tr_lvl = UART_TX_FIFO_LEVEL_0,
+.rx_fifo_tr_lvl = UART_RX_FIFO_LEVEL_0,
+.intr_priority =2,
+.uart_err_cb = app_uart_error_cb,
+.uart_tx_cb = app_uart_tx_cb,
+.uart_rx_cb = app_uart_rx_cb,
+};</pre>
+<p>
+	</p>
+<p>
+	回调函数原型需预先声明：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+staticvoidapp_uart_error_cb(uart_t*uart_id,uint8_tstatus);
+staticvoidapp_uart_tx_cb(uint16_tlength);
+staticvoidapp_uart_rx_cb(uint16_tlength);</pre>
+<p>
+	</p>
+<p>
+	uart_initialize()会从配置结构重新写入错误、TX和RX回调。如果使用uart_register_*_cb()动态注册，必须在每次uart_initialize()之后重新注册，不能依赖上一次设置。</p>
+<p>
+	在原periph_init()中合并以下顺序，不要删除其他原有外设代码：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+/* 原有供电初始化、<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a> patch 等保持不变。 */
+app_uart_restore_clock();
+uart_initialize(UART1, &amp;app_uart_cfg);
+/* 此函数中包括 UART 引脚配置，以及其他原有 GPIO 配置。 */
+set_pad_functions();
+GPIO_set_pad_latch_en(true);
+/* 自定义函数：仅在应用队列/状态已初始化后，重新启动接收。 */
+app_uart_rearm_after_periph_init();</pre>
+<p>
+	</p>
+<p>
+	冷启动时，periph_init()可能早于应用队列初始化执行。应使用初始化完成标志保护RX启动，并在应用初始化完成后主动启动第一次接收。这个标志及其依赖数据必须有一致的保持策略。</p>
+<p>
+	<strong>4.4RX回调与错误恢复</strong></p>
+<p>
+	初次验证可使用FIFO触发级别1字节，即UART_RX_FIFO_LEVEL_0，配合1字节接收缓冲区。</p>
+<p>
+	初始化完成后的接收启动示意：</p>
+<p>
+	<strong>左右滑动查看完整内容</strong></p>
+<p>
+	</p>
+<pre>
+uart_receive(UART1, app_rx_buffer,1, UART_OP_INTR);</pre>
+<p>
+	</p>
+<p>
+	app_rx_buffer必须是持续有效的缓冲区，不能是启动函数的临时栈变量。RX回调中应：</p>
+<p>
+	1.检查回调长度；零长度时不解析旧数据。</p>
+<p>
+	2.将有效数据复制到应用队列，或完成很短的接收处理。</p>
+<p>
+	3.标记接收事务仍在进行。</p>
+<p>
+	4.再次调用uart_receive()，保持接收连续。</p>
+<p>
+	不要只保存指向可复用RX工作缓冲区的指针，然后立刻用同一缓冲区启动下一次接收。</p>
+<p>
+	启用中断接收时必须配置错误处理。当前SDK中， uart_receive(...,UART_OP_INTR)同时打开接收数据和接收线路状态中断；uart_rls_isr()仅在错误回调非空时读取线路状态。遗漏错误回调可能让线路错误中断无法及时清除，最终使程序持续停留在UART ISR。</p>
+<p>
+	错误回调应区分：</p>
+<p>
+	Busy-detect：按SDK驱动语义读取USR确认，不要把它当作普通帧错误。</p>
+<p>
+	帧错误、BREAK、溢出等：记录计数，丢弃或标记损坏数据，复位必要的接收解析状态并重新启动RX。</p>
+<p>
+	如需清RX FIFO，可使用uart_rxfifo_flush_shd()；不要顺带清掉正在发送的TX FIFO。</p>
+<p>
+	错误恢复策略由协议决定。接收缓冲区含完整帧、半帧或唤醒前导时，处理方式可能不同；不要在每次错误后盲目保留失效的长度或校验状态。</p>]]></description></item><item>    <title><![CDATA[瑞萨RA6M5 PQC联调验证指南]]></title>    <link>https://www.elecfans.com/d/8989536.html</link>    <guid>https://www.elecfans.com/d/8989536.html</guid>    <pubDate>2026-11-27 17:39:00</pubDate>    <description><![CDATA[<p>
 	 <strong>前言</strong></p>
 <p>
 	上一篇，我们介绍了RX72N的跨App中断响应。这一期换一个主题：在RA6M5上运行后量子密码<a href="https://m.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>，并与<a href="https://m.elecfans.com/v/tag/1247/" target="_blank"><u>电脑</u></a>端的<a href="https://www.elecfans.com/tags/python/" target="_blank"><u>Python</u></a>程序进行交互验证。</p>
@@ -2955,82 +3311,4 @@ BMS AFE是电池管理系统实现高精度监测与安全管控的核心关键�
 <hr/>
 <h2>最后唠两句</h2>
 <p>现在回头看SH系列的设计，完全是需求导向的经典案例：没有盲目堆参数，所有设计都是冲着解决当年嵌入式的实际痛点去的，低功耗、高集成、开发友好，后来的SH4还用到了世嘉<a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>游戏机上，性能打同期对手一条街。
-现在我们做硬件设计，其实也还是这套思路：不要为了炫技加没用的功能，盯着产品的核心需求做优化，永远不会错。</p>]]></description></item><item>    <title><![CDATA[调完一个工业级IMU，我终于不用自己蹲温箱校准了]]></title>    <link>https://www.elecfans.com/d/8989311.html</link>    <guid>https://www.elecfans.com/d/8989311.html</guid>    <pubDate>2026-11-27 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8989311" value="https://file1.elecfans.com/web2/M00/A8/56/wKgZomUVYl6AZdfuABBGn_iRoRY026.pdf"/><h1>调完一个工业级IMU，我终于不用自己蹲温箱校准了</h1>
-<p>最近做小型动中通<a href="https://bbs.elecfans.com/zhuti_rf_1.html" target="_blank"><u>天线</u></a>的稳定平台项目，之前用分立<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>陀螺+加速度计搭方案，光轴对准校准、温漂补偿就折腾了快两周，精度还飘忽不定。换了<a href="https://www.elecfans.com/tags/adi/" target="_blank"><u>ADI</u></a>这款<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>IS16486之后，半天调通<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>，数据直接能用，省下来的时间都能摸鱼喝两杯咖啡了，今天给大家唠唠这款工业级六轴IMU的实际使用体验。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8989311" target="_blank">ADIS16486.pdf</a></p>
-<hr/>
-<h2>核心参数先划重点，都是工程师最关心的</h2>
-<table>
-<thead>
-<tr>
-<th>先挑干货说，那些虚头巴脑的特性我就不抄手册了：</th>
-<th>类别</th>
-<th>参数</th>
-<th>实际价值</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>三轴陀螺</td>
-<td>±450°/s量程，典型零偏稳定性5.3°/hr，角随机游走0.25°/√hr，轴间对准误差典型0.018°</td>
-<td>这个轴对准误差是真的香，分立搭的IMU自己装调根本做不到这么低，省了超多坐标系对齐的功夫</td>
-</tr>
-<tr>
-<td>三轴加速度计</td>
-<td>±18g量程，非线性0.01%FS</td>
-<td>一般工业场景、中小型<a href="https://www.elecfans.com/v/tag/12732/" target="_blank"><u>无人机</u></a>的振动完全够扛</td>
-</tr>
-<tr>
-<td>校准范围</td>
-<td>出厂已经在-40℃~+85℃完成了灵敏度、零偏、轴对准全校准</td>
-<td>不用自己买温箱跑校准曲线，光这一步就省了至少一周的开发时间</td>
-</tr>
-<tr>
-<td>可靠性</td>
-<td>2000g抗冲击，工作温度-40℃~+105℃，内置连续CRC内存校验+<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>自检</td>
-<td>工业户外场景随便造，故障直接有报错标志，不用自己写诊断逻辑</td>
-</tr>
-<tr>
-<td><a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a></td>
-<td>SPI接口，最高15MHz<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>，内置4组可配置FIR<a href="https://www.elecfans.com/tags/滤波器/" target="_blank"><u>滤波器</u></a>（最高120抽头）</td>
-<td>要低噪声还是低延迟自己选，默认的滤波器参数甚至不用改就能用</td>
-</tr>
-</tbody>
-</table>
-<p>另外这款和同系列的ADIS16480/485/488A引脚完全兼容，要是之前用同系列的，直接换料升级就行，<a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>都不用改，太友好了。</p>
-<hr/>
-<h2>硬件开发必看的几个坑，我都替你踩过了</h2>
-<p>第一次调的时候踩了好几个手册不起眼位置的坑，给大家敲黑板：</p>
-<ol>
-<li><strong><a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>部分一定要留够裕量</strong>
-VDD供电是3.0~3.6V，正常工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>才186mA，但启动瞬态电流最高能冲到600mA，别用那种额定电流只有200mA的<a href="https://www.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>，不然上电直接掉电复位，我一开始用了个小电流LDO卡了半小时才找到原因。
-另外<strong>V<a href="https://m.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>TC引脚哪怕不用RTC功能也必须接3.3V</strong>，我第一次测漏接了，一直报SYS_E_FLAG错误，翻了半天才在手册备注里看到这个要求，纯纯的无语。</li>
-<li><strong>SPI配置别搞错模式</strong>
-它是SPI Mode3（CPOL=1，CPHA=1），MSB先出，16位帧格式，最高时钟15MHz，模式配错读出来全是乱码，别上来就按自己常用的SPI Mode0去配。默认DIO2引脚会输出数据就绪高脉冲，直接接<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的外部中断就行，不用轮询，数据同步延迟很低。</li>
-<li><strong>安装应力一定要控制</strong>
-四个安装孔的拧紧扭矩要均匀，推荐是0.28Nm（40英寸盎司），别一个拧死一个松，壳体形变会直接引入传感器零偏误差。我第一次随便拧的，陀螺零偏直接飘了0.5°/s，重新均匀拧完立刻恢复正常，还有<a href="https://m.hqchip.com/app/1515" target="_blank"><u>连接器</u></a>不要受侧向力，也会引入应力误差。</li>
-</ol>
-<hr/>
-<h2>软件快速上手流程，拿过来半小时就能出数据</h2>
-<p>不用上来就啃全手册，按这个步骤走，很快就能拿到准的姿态数据：</p>
-<ol>
-<li>上电之后等1.5s左右启动完成，先读PROD_ID<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>（页0，地址0x7E），正常应该返回0x4066，返回值对就说明SPI通信完全没问题。</li>
-<li>默认配置不用改就能读基础数据：
-<ul>
-<li>陀螺高字：X轴0x12、Y轴0x16、Z轴0x1A，1LSB对应0.02°/s</li>
-<li>加速度高字：X轴0x1E、Y轴0x22、Z轴0x26，1LSB对应0.8mg
-读这几个寄存器就拿到最基础的惯性数据了。</li>
-</ul></li>
-<li>要做零偏校准的话，把模块放平稳不要动，往GLOB_CMD寄存器（页3，地址0x02）的Bit0写1，芯片会自动统计一段时间的平均值做零偏补偿，比自己算的准多了。</li>
-<li>改完配置要掉电保存的话，往GLOB_CMD的Bit3写1，就会把配置存到内置Flash里，下次上电自动加载，不用每次初始化都写一遍。</li>
-</ol>
-<hr/>
-<h2>适合什么项目用？</h2>
-<p>说实话这款不算便宜，消费级项目肯定没必要上，但是做工业级高可靠性项目，省下来的开发成本远超过芯片本身的钱：</p>
-<ul>
-<li>中小型固定翼/<a href="https://www.elecfans.com/v/tag/9407/" target="_blank"><u>多旋翼</u></a>无人机的飞控，抗冲击够，精度够悬停和导航</li>
-<li><a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>关节、AGV的姿态反馈，不用校准装上去就能用</li>
-<li>车载/船载小型AH<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>（航姿参考系统），温漂小不用额外做温度补偿</li>
-<li>动中通天线、<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>吊舱的稳定平台，轴对准误差小，动态响应够</li>
-</ul>
-<hr/>
-<p>最后说句实在话，之前做分立IMU方案，光校准、标定、应力测试的功夫，换成这个片子早就把整个项目调完了，除了贵点真的没毛病。有没有用过同款的朋友？评论区聊聊你们还踩过什么奇怪的坑~</p>]]></description></item>  </channel></rss>
+现在我们做硬件设计，其实也还是这套思路：不要为了炫技加没用的功能，盯着产品的核心需求做优化，永远不会错。</p>]]></description></item>  </channel></rss>
