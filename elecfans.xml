@@ -1,4 +1,71 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[搞H7项目必看：STM32H742/43 核心参数、选型踩坑、硬件设计细节总结]]></title>    <link>https://www.elecfans.com/d/8999607.html</link>    <guid>https://www.elecfans.com/d/8999607.html</guid>    <pubDate>2026-12-02 15:55:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8999607" value="https://file.elecfans.com/web2/M00/27/8D/poYBAGHCj2GACX0KAE2hj2zUcKA290.pdf"/><h1>搞H7项目必看：<a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM32</u></a>H742/43 核心参数、选型踩坑、硬件设计细节总结</h1>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[STM32H742/43 深度使用笔记：480MHz M7之王，硬件设计避坑指南]]></title>    <link>https://www.elecfans.com/d/8999606.html</link>    <guid>https://www.elecfans.com/d/8999606.html</guid>    <pubDate>2026-12-02 15:55:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8999606" value="https://file.elecfans.com/web2/M00/8F/50/pYYBAGPh7OKAfC39AEtuJIGmUPE461.pdf"/><h1><a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM32</u></a>H742/43 深度使用笔记：480MHz M7之王，硬件设计避坑指南</h1>
+<p>最近做工业伺服驱动的新项目，需要足够的算力跑FOC<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>和运动学解算，之前的F4主频不够用，于是把目光放到了ST的H7系列的H742/43上。前前后后翻了快一周 datasheet，打样调板也踩了不少坑，整理点实用干货，给要选型或者做设计的兄弟做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8999606" target="_blank">STM32H742AII6.pdf</a></p>
+<hr/>
+<h2>一、核心性能：算力直接拉满，<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>运算再也不用抠头</h2>
+<p>H742/43用的是Cortex-M7内核，最高可以跑到480MHz，CoreMark跑分直接干到2012分，是之前常用的F427（200MHz 600多分）的3倍还多。说点实际的使用感受：之前在F4上跑1024点的浮点FFT，加窗加插值要1ms多，换到H7上调用CMSIS-<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>库，不到100us就出结果，完全不占主流程的时间。
+最香的是自带<strong>双精度FPU</strong>，做高精度的电力采集、<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>运动学解算的时候，直接用double类型算就行，不用再费劲转定点数凑精度，代码可读性高了好几个档次。还有DSP指令集，之前写的IIR滤波<a href="https://m.elecfans.com/v/tag/3195/" target="_blank"><u>汇编</u></a>优化代码，现在直接删了用库函数，速度还更快。</p>
+<blockquote>
+<p>小提示：480MHz是V版本的硅片才支持，Y版本最高只能到400MHz，买物料的时候注意别买错了。</p>
+</blockquote>
+<hr/>
+<h2>二、存储架构：灵活但坑多，新手一定要注意</h2>
+<p>H7的存储结构和之前的F1/F4差别很大，很多人第一次用都会踩坑：</p>
+<h3>1. TCM专用高速<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a></h3>
+<p>64KB ITCM（指令RAM）+128KB DTCM（数据RAM）都是0等待周期的，一定要把实时性要求高的中断服务函数、PWM计算、<a href="https://m.hqchip.com/app/1179" target="_blank"><u>电流采样</u></a>的buffer丢到这里，跑在普通AXI SRAM上不仅有延时，还可能碰到cache一致性的问题。
+我做伺服驱动的时候，把FOC的运算全放DTCM，中断响应时间直接从1us多压到了300ns以内，抖动几乎可以忽略。</p>
+<h3>2. Flash和通用SRAM</h3>
+<p>Flash最高2MB，双bank架构支持<strong>读-while-写</strong>，做OTA升级太方便了，不用像以前F4那样把升级代码搬运到RAM里跑，直接往另一个bank写，写完改个启动地址就完事儿，省了超多麻烦。
+SRAM最高1MB，注意H742和H743的区别：H742的AXI SRAM是384KB，H743是512KB，还多了D2域的32KB SRAM3。D3域的64KB SRAM和4KB备份SRAM在Standby模式下可以保持数据，低功耗应用存点唤醒参数不用反复读Flash，省功耗还快。</p>
+<blockquote>
+<p>坑点提醒：SRAM自带ECC纠错，工业强干扰环境一定要打开，之前有个板卡在<a href="https://www.elecfans.com/v/tag/2471/" target="_blank"><u>变频器</u></a>旁边跑，没开ECC的时候偶尔会出现SRAM位翻转导致跑飞，开了之后连续跑了半个月没出问题。</p>
+</blockquote>
+<hr/>
+<h2>三、<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>与低功耗：灵活度拉满，低功耗场景也能打</h2>
+<p>H7的电源分了D1、D2、D3三个独立的电源域，这个设计真的是为低功耗和可靠性考虑到骨子里了：</p>
+<ul>
+<li>D1：内核、高速存储、<a href="https://www.elecfans.com/tags/dma/" target="_blank"><u>DMA</u></a>2D、JPEG这些高性能模块</li>
+<li>D2：<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>外设、普通<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>、<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>等常用外设</li>
+<li>D3：复位、<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>控制、RTC、低功耗定时器、备份SRAM
+不用的域可以直接关电源，比如做低功耗采集设备，平时D1、D2全关，只有D3的RTC和LP<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>TI</u></a>M跑，定时唤醒再开其他域，功耗直接压到极低。
+电压缩放功能也很实用：满速480MHz要开VOS0（内核电压1.35V），如果不需要满速，降频到200MHz开VOS3，功耗能降一半以上。Standby模式下只开RTC的话，<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>才2.95uA，比很多专门的低功耗<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>都低，我做的手持采集设备，待机+定时1分钟采样一次，续航能干到半年以上。
+<blockquote>
+<p>必踩坑预警：VCAP脚一定要接2.2uF的低ESR X7R陶瓷<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>，我第一次打板用了普通的国产电容，内核电压不稳，时不时随机复位，换了<a href="https://www.elecfans.com/tags/村田/" target="_blank"><u>村田</u></a>的电容之后就再也没出过问题，这个坑我见过至少5个同行踩过。</p>
+</blockquote></li>
+</ul>
+<hr/>
+<h2>四、外设资源：多到用不完，外扩芯片钱省麻了</h2>
+<p>H7的外设数量真的夸张，做大部分应用根本不需要外扩额外的芯片：</p>
+<h3>1. <a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>外设</h3>
+<p>3个16位<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>C，最高3.6MSPS，还有2个12位<a href="https://www.elecfans.com/tags/dac/" target="_blank"><u>DAC</u></a>、2个片内运放、2个<a href="https://www.hqchip.com/app/1737" target="_blank"><u>比较器</u></a>、8通道DF<a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>M。做小<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>采集直接把<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>输出接运放放大就行，不用外扩<a href="https://www.hqchip.com/app/1737" target="_blank"><u>运算放大器</u></a>和ADC，省了至少3块芯片的钱和<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>空间。DFSDM可以直接接Σ-Δ ADC或者PDM麦克风，做振动监测、<a href="https://m.hqchip.com/app/1537" target="_blank"><u>音频</u></a>采集都很方便。</p>
+<h3>2. 通信外设</h3>
+<p>4个<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>、8个<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a>/USART加1个低功耗LPUART、6个SPI、4个SAI<a href="https://www.hqchip.com/app/1537" target="_blank"><u>音频接口</u></a>、2路<a href="https://www.hqchip.com/app/2004" target="_blank"><u>CAN</u></a> FD还支持TT-CAN、2个<a href="https://www.hqchip.com/app/1515" target="_blank"><u>USB</u></a> OTG（HS带ULPI可以接外置PHY）、1路千兆<a href="https://m.hqchip.com/app/1720" target="_blank"><u>以太网</u></a>MAC、2个SDMMC<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，不管是做工业网关、音频设备还是人机界面都完全够用。</p>
+<blockquote>
+<p>实用小细节：所有外设的时钟源可以独立选，改系统总线频率的时候不会影响串口、CAN的波特率，做通信类产品的时候太省心了。</p>
+<h3>3. 定时器与控制外设</h3>
+<p>那个<strong>2.1ns分辨率的HRTIM高分辨率定时器</strong>真的是做<a href="https://www.elecfans.com/tags/数字电源/" target="_blank"><u>数字电源</u></a>和<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机控制</u></a>的神，死区时间可以精确到几ns，我做LLC电源的时候用它输出PWM，效率直接比用普通定时器高了2个百分点。
+如果是H743的话还多了LCD-<a href="https://www.hqchip.com/app/1522" target="_blank"><u>TF</u></a>T<a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>和硬件JPEG编解码，接个XGA分辨率的RGB屏，解码JPEG图片完全不占<a href="https://m.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>，做人机界面丝滑得很。</p>
+</blockquote>
+<hr/>
+<h2>五、硬件设计避坑指南，都是血的教训</h2>
+<ol>
+<li><strong>电源滤波一定要做足</strong>：每个VDD、VDDA、VDD33USB引脚就近放100nF陶瓷电容+10uF<a href="https://www.hqchip.com/app/395" target="_blank"><u>钽电容</u></a>，模拟电源和数字电源之间用磁珠隔离，不然ADC的采样精度会被数字部分的干扰吃掉至少2个bit。</li>
+<li><strong>BOOT0一定要加下拉<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a></strong>：别信 datasheet 说的内部下拉，强干扰环境或者上电不稳的时候很容易莫名其妙进BootLoader，加个10k下拉也就几厘钱的事，省得调试的时候找半天问题。</li>
+<li><strong>复位电路别偷懒</strong>：N<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>T脚加10k上拉+100nF到地，静电或者强干扰很容易打复位，工业场合一定要加。</li>
+<li><strong>高速信号走线注意阻抗</strong>：以太网、USB HS、<a href="https://www.elecfans.com/tags/sdi/" target="_blank"><u>SDI</u></a>O这些高速信号，差分线走90欧姆阻抗，单端走50欧姆，不然很容易出现通信时通时断的问题。</li>
+<li><strong>Flash等待周期别配错</strong>：不同主频和VOS等级对应的Flash等待周期参考手册里有表，一定要对着配，我之前开480MHz的时候等待周期设少了，代码随机HardFault，查了三天才找到问题。</li>
+<li><strong>Cache一致性别忘了处理</strong>：用DMA传数据之前，要么把对应的内存空间禁掉cache，要么做clean/invalidate操作，不然会出现DMA都传完了，CPU读的还是cache里的旧数据，这个坑90%第一次用H7的人都会踩，别头铁。</li>
+</ol>
+<hr/>
+<h2>最后说下选型建议</h2>
+<ul>
+<li>不需要LCD控制器、JPEG编解码的话，直接选H742，比H743便宜几块钱，性价比更高；</li>
+<li>做带屏应用、需要图片解码的直接上H743，省了外接JPEG解码芯片的钱；</li>
+<li>小批量、手工焊的项目选LQFP封装，100/144脚的好焊不用打钢网；量大、资源用得多就选BGA封装，管脚更充足。</li>
+</ul>
+<p>有用过H742/43做项目的兄弟？评论区聊聊你们还踩过什么奇葩坑，一起交流避坑~</p>
+<blockquote>
+<p>本文基于ST官方DS12110 Rev7 datasheet整理，结合个人实际使用经验输出，有错误欢迎指正。</p>
+</blockquote>]]></description></item><item>    <title><![CDATA[搞H7项目必看：STM32H742/43 核心参数、选型踩坑、硬件设计细节总结]]></title>    <link>https://www.elecfans.com/d/8999607.html</link>    <guid>https://www.elecfans.com/d/8999607.html</guid>    <pubDate>2026-12-02 15:55:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_8999607" value="https://file.elecfans.com/web2/M00/27/8D/poYBAGHCj2GACX0KAE2hj2zUcKA290.pdf"/><h1>搞H7项目必看：<a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM32</u></a>H742/43 核心参数、选型踩坑、硬件设计细节总结</h1>
 <p>最近新项目要做工业边缘<a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>，选了STM32H743做主控，翻300多页datasheet翻到吐，索性把核心参数、选型容易踩的坑、硬件设计必须注意的点全整理出来，省得后面反复查手册，也给同行兄弟们做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_8999607" target="_blank">STM32H742IGK6.pdf</a></p>
 <hr/>
 <h2>一、核心性能概览</h2>
@@ -3264,4 +3331,4 @@ SWD引脚PA13/PA14默认是调试功能，如果要当普通I/O用，要在选�
 <p style="text-indent:2em;">
 	作为工厂的“智能中枢”，伟创力吴中的数字化<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>持续推动数据、业务与制造深度融合，也为伟创力“未来工厂”战略提供坚实支撑。</p>
 <p style="text-indent:2em;">
-	CMMM肆级认证既是一份认可，也意味着新的出发。未来，伟创力吴中将继续深化数字化转型，探索智能制造更多可能，以数字赋能效率，以创新驱动发展，让“未来工厂”的蓝图一步步成为现实。</p>]]></description></item><item>    <title><![CDATA[芯火微电子GAVIN GC615HMG：轻量高温中波红外机芯，为移动探测而生]]></title>    <link>https://www.elecfans.com/d/8999540.html</link>    <guid>https://www.elecfans.com/d/8999540.html</guid>    <pubDate>2026-12-02 14:46:00</pubDate>    <description><![CDATA[<p style="margin-left:0px;">在<a href="https://www.elecfans.com/tags/红外/" target="_blank"><u>红外</u></a>探测领域，传统制冷型器件长期面临体积大、重量重、部署灵活性不足等问题，尤其在无人平台、移动装备等对尺寸与重量高度敏感的场景中，应用受到明显制约。<strong><u>芯火微电子</u></strong>推出的<strong><u>GAVIN GC615HMG</u></strong>高温中波<strong><u>红外机芯</u></strong>，正是针对这一痛点而设计的产品。</p><img src="https://file1.elecfans.com/web3/M00/7B/94/wKgzfmsFNBaAWG-5AAClE7jx6cE607.jpg" alt="615H"/><p style="margin-left:0px;text-align:center;"><br/></p><h2 style="margin-left:0px;"><strong>一、轻量化设计，释放移动部署能力</strong></h2><p style="margin-left:0px;">GAVIN G<strong><u>C615H</u></strong>MG机芯尺寸仅为71×55×84mm，整机重量不超过350g。相比传统制冷红外器件，其在体积和重量上均实现了大幅缩减，能够轻松集成于移动及便携式<a href="https://www.elecfans.com/v/tag/2800/" target="_blank"><u>光电</u></a>装备中，有效解决了特定场景下设备移动不便的问题。</p><img src="https://file1.elecfans.com/web3/M00/7D/EA/wKgzfWsPvruAZuNIAARkQF8UAc4218.jpg" alt="2"/><p style="margin-left:0px;text-align:center;"><br/></p><h2 style="margin-left:0px;"><strong>二、垂直与水平双布局，适应多元空间需求</strong></h2><p style="margin-left:0px;">该机芯支持垂直式与水平式两种安装布局，不受空间受限场景的制约，可轻松嵌入各类便携及移动整机系统。</p><img src="https://file1.elecfans.com/web3/M00/7D/F3/wKgzfmsPvruAPsm3AAQQedoo_VI589.jpg" alt="3"/><p style="margin-left:0px;text-align:center;"><br/></p><h2 style="margin-left:0px;"><strong>三、150K高温工作，覆盖全中波红外波段</strong></h2><p style="margin-left:0px;">GAVIN GC615HMG依托芯火微电子自研<strong><u>HOT</u></strong>（高温工作）技术，焦平面温度逼近150K，无需额外大体积制冷即可实现高性能探测。同时，机芯完整覆盖3.7～4.8μm全中波红外光谱范围。凭借集团二十余年超晶格技术积累，该机芯NETD低至20mK，探测能力清晰精准。</p><h2 style="margin-left:0px;"><strong>四、图像<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>深度优化，成像细腻丝滑</strong></h2><p style="margin-left:0px;">机芯内置多项图像处理算法，包括非均匀性校正（<strong><u>NUC</u></strong>）、盲元替换（BPR）、叠加动态范围压缩（DRC）、2D/3D降噪、边缘增强（EE）及伪彩映射等，确保输出图像清晰、细节丰富。</p><img src="https://file1.elecfans.com/web3/M00/7D/EA/wKgzfWsPvruATaO5ABD33AB9CHg043.gif" alt="10"/><p style="margin-left:0px;text-align:center;"><br/></p><h2 style="margin-left:0px;"><strong>五、多终端集成，满足SWaP严苛要求</strong></h2><p style="margin-left:0px;">凭借轻量化与高性能的双重优势，GAVIN GC615HMG可融入各类对尺寸、重量和功耗（SWaP）要求严格的远距离探测系统，适用于手持机、无人车、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>、飞行器等多种搭载平台。</p><h2 style="margin-left:0px;"><strong>六、多种镜头配置，拓宽应用边界</strong></h2><p style="margin-left:0px;">GAVIN GC615HMG支持多种焦距、多种形式的<a href="https://www.elecfans.com/v/tag/4854/" target="_blank"><u>光学</u></a>镜头可选，以更多类的镜头适配更丰富的应用场景，进一步拓宽其在安防监控、工业检测、搜索救援等领域的应用范围。</p><img src="https://file1.elecfans.com/web3/M00/7D/F3/wKgzfmsPvryAKbnoAEK2ARE8DmQ895.gif" alt="12"/><p style="margin-left:0px;text-align:center;"><br/></p><p style="margin-left:0px;">GAVIN GC615HMG以高温工作、全中波覆盖、轻量紧凑为核心优势，结合深度优化的图像算法与灵活的集成方式，目前已具备批量生产能力并处于稳定交付阶段，为移动平台上的中波红外探测提供了一套兼顾性能与实用性的解决方案。</p>]]></description></item>  </channel></rss>
+	CMMM肆级认证既是一份认可，也意味着新的出发。未来，伟创力吴中将继续深化数字化转型，探索智能制造更多可能，以数字赋能效率，以创新驱动发展，让“未来工厂”的蓝图一步步成为现实。</p>]]></description></item>  </channel></rss>
