@@ -1,4 +1,1190 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[首届航盛科技创新大会圆满举行]]></title>    <link>https://www.elecfans.com/d/9002674.html</link>    <guid>https://www.elecfans.com/d/9002674.html</guid>    <pubDate>2026-12-03 16:46:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[踩坑总结：工业级MEMS加速度计ADXL354/355硬件+软件设计全指南]]></title>    <link>https://www.elecfans.com/d/9002642.html</link>    <guid>https://www.elecfans.com/d/9002642.html</guid>    <pubDate>2026-12-03 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002642" value="https://file1.elecfans.com/web3/M00/35/3D/wKgZO2jwZ4eATtcKAD5dsdYQwDA841.pdf"/><h1>踩坑总结：工业级<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>加速度计<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL354/355硬件+软件设计全指南</h1>
+<p>最近在做工业设备振动监测的小项目，前前后后试了4款同定位的加速度计，要么温漂超标高低温要反复校准，要么噪声不够测不了微振动，最后锁定了<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>的ADXL355，翻了不下10遍datasheet还踩了3个硬坑，今天把干货整理出来，给要用到的兄弟省点调试时间。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002642" target="_blank">ADXL354.pdf</a></p>
+<hr/>
+<h2>一、先搞懂ADXL354和ADXL355的区别，别买错样片</h2>
+<p>这俩其实是同系列的双胞胎，核心参数基本一致，最大的区别就是输出方式：</p>
+<ul>
+<li><strong>ADXL354</strong>：<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>电压输出，分两个子型号：354B支持±2g/±<a href="https://www.elecfans.com/v/tag/9979/" target="_blank"><u>4g</u></a>量程切换，354C支持±2g/±8g切换，适合外接<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a><a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>做同步采样的场景</li>
+<li><strong>ADXL355</strong>：数字输出，内置20位Σ-Δ ADC，自带SPI/<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a><a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，±2/±4/±8g三个量程可<a href="https://www.elecfans.com/v/tag/1315/" target="_blank"><u>编程</u></a>，绝大多数场景选这个就行，不用额外搭ADC电路省很多事</li>
+</ul>
+<p>两个都是14脚LCC封装，尺寸6mm×5.6mm，工业级-40℃~+125℃工作温区，密封封装长期稳定性拉满。</p>
+<hr/>
+<h2>二、这颗芯片贵有贵的道理，核心性能直接戳中工业场景痛点</h2>
+<p>之前也用过不少MEMS加速度计，这颗虽然单颗要三四十块，但性能真的没得挑，几个核心参数放在同价位里基本没有对手：</p>
+<ol>
+<li><strong>温漂低到离谱</strong>：全轴0g偏移温漂最大才0.15mg/℃，之前用的某台系同价位产品要0.5mg/℃，-40℃到85℃全温段测试下来，ADXL355的偏移不到10mg，不用做温度校准都能满足大部分工业场景要求，省了大量校准工时。</li>
+<li><strong>噪声足够低</strong>：全轴噪声密度22.5μg/√Hz，我们项目测设备的亚mg级微振动完全够用，接个低通滤波之后平滑度非常好，没有之前那种跳点的问题。</li>
+<li><strong>功耗对电池供电场景太友好</strong>：ADXL355测量模式才200μA，待机模式只有21μA，我们用3.6V 2Ah的锂亚电池做的节点，1分钟采一次数据能用5年以上，完全不用考虑供电问题。</li>
+<li><strong>长期稳定性牛</strong>：官方给出的10年寿命偏移重复性，X/Y轴才±2mg，Z轴±3mg，很多结构健康监测、倾斜传感的场景要求5年免校准，这颗完全能满足。</li>
+</ol>
+<hr/>
+<h2>三、硬件设计必看的几个坑，我已经帮你踩过了</h2>
+<h3>1. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>时序是头号大坑！</h3>
+<p>第一次打板我就是没注意电源时序，上电之后10次有3次<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>不上，或者数据乱跳，翻了datasheet才找到原因：</p>
+<ul>
+<li>如果用内部<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>（VSUPPLY接2.25~3.6V）：VDDIO必须比VSUPPLY先上电，至少也要同时上电，绝对不能VSUPPLY比VDDIO先上，否则芯片内部逻辑会跑飞</li>
+<li>如果是外部供1.8V（VSUPPLY接地，外部给V1P8ANA和V1P8DIG供1.8V）：两个1.8V的压差不能超过50mV，否则噪声会比标称值高30%以上</li>
+</ul>
+<p>我后来的解决方案是用一个小的MOS管做时序控制，VDDIO上电之后延迟10μs再给VSUPPLY供电，再也没出过通信异常的问题。</p>
+<h3>2. 电源去耦别偷懒</h3>
+<p>四个电源域（VSUPPLY、V1P8ANA、V1P8DIG、VDDIO）每个都要放100nF的0402陶瓷去耦电容，尽量靠近引脚，V1P8ANA是模拟电源，最好再额外加一个1μF的<a href="https://m.hqchip.com/app/395" target="_blank"><u>钽电容</u></a>，我最开始没加这个钽电容，测出来的噪声比datasheet标称值高了40%，加了之后就正常了。</p>
+<h3>3. SPI共享总线一定要加SCLK门控</h3>
+<p>datasheet里其实提了这个点，但很容易被忽略：如果ADXL355要和其他SPI器件共用总线，必须在SCLK上加一个门控缓冲，只有ADXL355的CS拉低的时候才让SCLK通过，否则SCLK上的干扰会导致芯片内部的偏移漂移。我们一开始没加，每次读同总线的Flash的时候，加速度计的数据就会跳几百μg，加了个74LVC1G08与门做控制之后就完全正常了。</p>
+<h3>4. 焊接温度别超标</h3>
+<p>这颗是陶瓷LCC封装，无铅焊接的峰值温度最多260℃，时间不能超过40秒，我们一开始用的旧焊接profile峰值到了270℃，直接焊废了3颗样片，血的教训。</p>
+<hr/>
+<h2>四、软件调试的几个注意点，能省你一周时间</h2>
+<ol>
+<li><strong>上电先读ID校验硬件</strong>：先读0x00~0x02三个<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>，正常返回值应该是0xAD（ADI ID）、0x1D（MEMS ID）、0xED（器件ID），读不对的话不用往下调，先查焊接、电源、通信接线就行。</li>
+<li><strong>改配置必须先切待机模式</strong>：除了<a href="https://www.elecfans.com/tags/高通/" target="_blank"><u>高通</u></a>滤波角、中断映射、自检位这几个寄存器，其他所有配置（量程、ODR、同步模式等等）都必须先把POWER_CTL寄存器的Standby位置1，进入待机模式再改，否则配置根本不生效，我一开始改量程改了半小时没用，才发现这个坑。</li>
+<li><strong>读数据要保证三轴同步</strong>：要么等DRDY引脚跳变之后再读X/Y/Z数据寄存器，要么直接读FIFO，不然很容易读到跨采样点的三轴数据，不同步导致姿态解算误差变大。FIFO是流模式，满了会自动覆盖旧数据，建议开FIFO_FULL中断，到了设定的阈值就赶紧读，避免丢数。</li>
+<li><strong>软件复位之后一定要校验Shadow寄存器</strong>：datasheet里提了REVID=0x01及之前的版本，软件复位可能出现NVM加载错误的问题，上电之后先把0x50~0x54五个Shadow寄存器的值读出来存到<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>里，每次软件复位之后再读一遍对比，不一样就再复位一次，否则偏置会错得离谱。</li>
+<li><strong>I2C模式注意速度和ODR匹配</strong>：400kHz I2C最大支持的ODR是800Hz，100kHz I2C最大才200Hz，开太高会丢数，I2C地址由ASEL引脚决定，拉低是0x1D，拉高是0x53，别记错了。</li>
+</ol>
+<hr/>
+<h2>五、适用场景总结，别花冤枉钱</h2>
+<h3>推荐用的场景：</h3>
+<ul>
+<li>工业IMU/AH<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>、平台稳定系统</li>
+<li>结构健康监测、地震成像、倾斜传感</li>
+<li>工业设备状态监测、振动检测</li>
+<li>低功耗<a href="https://www.elecfans.com/tags/iot/" target="_blank"><u>IoT</u></a>传感节点</li>
+</ul>
+<h3>不推荐用的场景：</h3>
+<p>消费类电子比如手环、计步器之类的，普通的几块钱的LIS2DH就够用，犯不上用这么贵的，性价比太低。</p>
+<hr/>
+<p>总的来说这颗芯片除了贵点真的没啥毛病，性能拉满，工业级场景用着特别省心，你们用这颗的时候有没有踩过啥奇葩坑？评论区聊一聊，大家互相避坑~</p>]]></description></item><item>    <title><![CDATA[实战分享：高量程加速度计ADXL377硬件设计避坑指南]]></title>    <link>https://www.elecfans.com/d/9002643.html</link>    <guid>https://www.elecfans.com/d/9002643.html</guid>    <pubDate>2026-12-03 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002643" value="https://file1.elecfans.com/web2/M00/5C/E2/pYYBAGLvIqWAXgpCAAQJeF2OHys615.pdf"/><h1>实战分享：高量程加速度计<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL377硬件设计避坑指南</h1>
+<p>最近在做运动头盔的脑震荡检测项目，选了<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>这款±200g量程的三轴<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>输出加速度计ADXL377，调了两周踩了好几个低级坑，整理下datasheet里的核心参数和设计要点，给有同类需求的兄弟做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002643" target="_blank">ADXL377.pdf</a></p>
+<hr/>
+<h2>一、为什么选ADXL377？</h2>
+<p>做高冲击检测的朋友应该都懂，普通消费级加速度计量程大多也就±16g，最多±100g，真要测撞击、冲击事件根本不够用，ADXL377刚好命中了这类场景的核心需求：</p>
+<ul>
+<li>满量程±200g，随便测汽车碰撞、运动撞击、工业冲击事件都够</li>
+<li>体积够小：3×3×1.45mm LFCSP封装，可穿戴设备也塞得下</li>
+<li>耐造：任意轴都扛得住10000g的冲击，不会撞一下<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>先坏了</li>
+<li>低功耗：典型工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>才300μA，纽扣电池供电的设备也能撑很久</li>
+<li>模拟输出省资源：不用跑<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>/SPI协议，随便接个<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>就能读，实时性还高</li>
+</ul>
+<p>唯一要注意的是它只适合对成本、功耗敏感的中低精度高冲击场景，要更高分辨率、数字输出的可以看同系列的ADXL375。</p>
+<hr/>
+<h2>二、核心参数拎重点（别光看典型值）</h2>
+<table>
+<thead>
+<tr>
+<th>很多人设计只看典型值，投板回来才发现误差超出预期，这几个参数一定要留余量：</th>
+<th>参数</th>
+<th>取值范围</th>
+<th>设计注意点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>灵敏度</td>
+<td>5.8~7.2mV/g（3V供电，典型6.5mV/g）</td>
+<td>是比例型输出，供电电压变灵敏度跟着变，比如用1.8V供电的话记得按比例换算，别直接拿6.5mV/g算</td>
+</tr>
+<tr>
+<td>零偏温漂</td>
+<td>X/Y轴±12mg/℃，Z轴±30mg/℃</td>
+<td>工作温度范围大的一定要做温度补偿，不然高低温下零偏能飘出好几百mV</td>
+</tr>
+<tr>
+<td>噪声密度</td>
+<td>X/Y轴2.7mg/√Hz，Z轴4.3mg/√Hz</td>
+<td>算最小可测加速度的时候用这个值，公式是<code><a href="https://m.hqchip.com/app/1718" target="_blank"><u>RMS</u></a>噪声=噪声密度×√(带宽×1.6)</code>，要分辨率高就尽量压带宽</td>
+</tr>
+<tr>
+<td>带宽范围</td>
+<td>X/Y 0.5~1300Hz，Z 0.5~1000Hz</td>
+<td>带宽设的越高，噪声越大，够用就行</td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2>三、硬件设计避坑点（都是我踩过的坑）</h2>
+<h3>1. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>设计别偷懒</h3>
+<p>datasheet说的0.1μF去耦电容一定要<strong>紧贴芯片的VS引脚放</strong>，走线不要超过2mm。我第一次投板的时候<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>放远了1cm，刚好<a href="https://www.hqchip.com/app/1703" target="_blank"><u>开关电源</u></a>的谐波在50kHz（ADXL377内部<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>频率），输出纹波直接干到20mV，测出来的加速度误差超10%。
+如果你的电源噪声大，建议串个100Ω<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>或者磁珠在电源路径上，再加个1μF以上的 bulk电容并联，地路径一定要短、宽，地噪声和电源噪声对输出的影响是一样的。</p>
+<h3>2. 带宽配置算清楚</h3>
+<p>ADXL377的带宽设置特别简单，每个轴的输出引脚接个电容到地就行，不用额外的滤波电路：
+带宽计算公式（C的单位是μF）：</p>
+<pre><code>f_-3dB = 5 / C</code></pre>
+<p>比如要50Hz带宽就接0.1μF，要1000Hz就接5nF，<strong>最小电容不要小于1nF</strong>。
+注意内部的32kΩ滤波电阻有±15%的公差，所以实际带宽也会有±15%的误差，对带宽要求严格的话一定要实测校准，还有ADC采样率至少要设为带宽的2倍以上，不然会有混叠误差。</p>
+<h3>3. 自检引脚别乱接</h3>
+<p>ST自检脚正常使用的时候要么接地要么悬空就行，千万不要给它加超过<code>VS+0.3V</code>的电压。我之前同事做的多电源供电的板子，没加钳位<a href="https://www.hqchip.com/app/1554" target="_blank"><u>二极管</u></a>，上电的时候ST脚被串了个3.9V的脉冲，直接烧了3颗样片，一颗十几块钱，心疼死。
+要测传感器好不好用的话，给ST脚接VS，X轴输出会降6.5mV，Y轴升6.5mV，Z轴升11.5mV，有这个变化就说明传感器是好的。</p>
+<h3>4. Layout和焊接别瞎搞</h3>
+<ul>
+<li>芯片底部的暴露焊盘虽然内部没有<a href="https://m.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>连接，但一定要焊上，不然<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>强度不够，摔一下芯片直接掉了</li>
+<li>焊接温度无铅工艺峰值不要超过260℃，保持时间控制在20~40秒，焊太久会导致温漂变大</li>
+<li>X、Y、Z的输出走线尽量短，滤波电容直接贴在输出引脚和地之间，不要走长路径，容易串干扰</li>
+</ul>
+<hr/>
+<h2>四、校准小技巧</h2>
+<p>如果对精度要求高，可以做两个校准：</p>
+<ol>
+<li>交叉轴灵敏度校准：典型值是1.4%，拿转台或者已知的重力方向，测三个轴的输出做矩阵校准，能把交叉轴误差压到0.5%以内</li>
+<li>温漂校准：如果产品工作温度范围在-40~85℃，可以提前测几个温度点的零偏存到MCU里，用的时候做线性插值修正，精度能提至少3倍</li>
+</ol>
+<hr/>
+<p>我现在做的头盔检测项目，把带宽设成500Hz，做了温度校准之后，和标准冲击台对比的测量误差在3%以内，完全满足需求。
+有没有兄弟也用过这款传感器？有没有遇到什么奇怪的问题？评论区聊聊~</p>]]></description></item><item>    <title><![CDATA[实测好用：±200g量程、22μA功耗的冲击检测神器ADXL372踩坑指南]]></title>    <link>https://www.elecfans.com/d/9002645.html</link>    <guid>https://www.elecfans.com/d/9002645.html</guid>    <pubDate>2026-12-03 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002645" value="https://file1.elecfans.com/web2/M00/71/15/poYBAGNPRraATHVXAChw3Op0HyI950.pdf"/><h1>实测好用：±200g量程、22μA功耗的冲击检测神器<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL372踩坑指南</h1>
+<p>最近做工业资产运输监测的项目，卡在加速度<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>选型上快一周：要扛得住100g以上的冲击，要纽扣电池撑至少1年不用换，还要能抓到瞬时冲击的峰值，之前选的几款要么功耗动辄mA级续航崩，要么量程不够一摔就废，直到翻到<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>这款ADXL372，用了两个月直接把它列进我的「高性价比传感器常备清单」。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002645" target="_blank">ADXL372.pdf</a></p>
+<hr/>
+<h2>为啥这货适合低功耗高g场景？</h2>
+<p>做过冲击检测、穿戴式脑震荡监测、<a href="https://www.elecfans.com/tags/iot/" target="_blank"><u>IoT</u></a>边缘节点的朋友都懂这几个痛点有多难搞：</p>
+<ol>
+<li>高量程传感器普遍功耗高，纽扣电池撑不过1个月</li>
+<li>冲击是瞬时高频<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，没有抗混叠滤波采出来的数据全是错的，自己搭外围滤波又占空间</li>
+<li>要一直开着采样等冲击，<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>不能休眠，系统功耗直接上天</li>
+</ol>
+<p>ADXL372刚好把这几个痛点全解决了，先挑大家最关心的核心参数说：</p>
+<h3>✅ 足够抗造，量程够用</h3>
+<p>±200g满量程，12位分辨率100mg/LSB，不管是运输跌落、运动碰撞、工业设备振动都够测。最绝的是<strong>不管上电还是断电状态，单轴都能扛10000g的冲击</strong>，之前用的某厂同量程传感器摔一次就飘了，这个我做测试直接从3楼扔到水泥地，拿回来读数还是准的。</p>
+<h3>✅ 功耗低到离谱，续航直接拉满</h3>
+<p>这是我最满意的点，直接上实测数据：</p>
+<ul>
+<li>3200Hz输出速率全带宽采样，典型功耗才22μA</li>
+<li>即时唤醒模式（一直在等冲击触发）仅1.4μA</li>
+<li>待机功耗&lt;0.1μA，唤醒模式最低0.77μA</li>
+</ul>
+<p>按CR2032纽扣电池220mAh容量算，全带宽连续采样都能跑1年多，加休眠策略用3~5年不用换电池，对不能经常拆壳换电池的IoT节点来说，省下来的都是维护成本。</p>
+<h3>✅ 集成滤波省BOM</h3>
+<p>自带4极点抗混叠低通滤波，带宽200Hz~3200Hz可调，还有可调<a href="https://www.elecfans.com/tags/高通/" target="_blank"><u>高通</u></a><a href="https://www.elecfans.com/tags/滤波器/" target="_blank"><u>滤波器</u></a>滤掉温漂、重力这类慢变误差，不用自己搭外围RC滤波，省2个<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>2个<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>不说，还不用踩抗混叠的坑——之前项目就是忘了加滤波，1000Hz采样采到了2kHz的振动信号， aliasing 混到500Hz，查了半个月才找到原因。</p>
+<hr/>
+<h2>几个内置功能，用起来爽到爆</h2>
+<p>ADI把高g冲击场景的常用需求全做进芯片里了，不用自己写复杂的逻辑：</p>
+<h3>1. 全自动冲击/活动检测，不用MCU轮询</h3>
+<p>支持活动/静止阈值自定义，还分「绝对模式」和「参考模式」：参考模式会自动减掉重力和静态偏移的影响，不会因为设备摆放角度不同就误触发，懂的都懂这功能做运动唤醒有多省心。
+触发之后可以自动切到全带宽采样，也可以直接发中断唤醒MCU，整个过程传感器自己完成，MCU可以一直休眠，系统功耗直接砍90%以上。</p>
+<h3>2. 自动存峰值，不用实时采样等冲击</h3>
+<p>做冲击检测很多时候只需要峰值数据，不用存整个冲击过程的波形，ADXL372会自动记录两次读数之间的三轴最大加速度，存在专用<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>里，还能配置FIFO存多个冲击事件的峰值，MCU醒了直接读就行，省内存省算力。</p>
+<h3>3. 512深度FIFO，存冲击上下文太方便</h3>
+<p>FIFO支持触发模式：可以设置成冲击触发后，存触发前N个采样点+触发后M个采样点，要回溯冲击怎么发生的直接读FIFO就行，不用MCU一直守着采样。3200Hz采样率下能存50ms的三轴数据，刚好覆盖绝大多数冲击事件的时长。</p>
+<h3>4. <a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>灵活，同步采样友好</h3>
+<p>支持最高10MHz SPI和3.4MHz <a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>，还支持外部<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>输入、外部触发同步采样，做多传感器融合的时候不用自己做时间同步，省很多事。</p>
+<hr/>
+<h2>血汗教训：这些坑别踩</h2>
+<p>用了两个月踩了好几个datasheet藏在角落里的坑，给大家列出来避坑：</p>
+<h3>1. 现有硅版本的3个异常要注意</h3>
+<p>目前Rev 0x03的版本有3个已知问题，ADI说后续版本会修，现在用要做好 workaround：</p>
+<ul>
+<li>❌ 自测试可能误报失败：自测试返回USER_ST位为0不一定是芯片坏了，实际测加速度输出正常就可以用</li>
+<li>❌ FIFO数据可能错位：FIFO里的三轴顺序可能偏移，要么用官方 workaround 读FIFO前关<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>，要么对实时性要求高直接读数据寄存器，不要用FIFO</li>
+<li>❌ 有1/5 ODR的固定频点噪声：要做频域分析的直接换<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>pi</u></a>n to pin兼容的ADXL371，这个问题在371上已经修了
+<h3>2. I2C共享总线的坑</h3>
+<p>REVID=0x02的版本如果和其他设备挂同一条I2C总线，可能会乱应答，要么给它单独挂一条I2C，要么不用的时候把SCL拉高，不然会打断其他设备的<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>。</p>
+<h3>3. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>启动要求</h3>
+<p>掉电后必须放电到100mV以下再重新上电，不然可能启动异常，最好用带放电功能的<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>，或者用MCU的GPIO给它供电，方便断电放电。</p>
+<h3>4. 安装别贴在<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>悬空位置</h3>
+<p>尽量贴在靠近PCB固定孔的位置，不然PCB本身的振动共振会被当成真实加速度，测出来的数飘得离谱，亲测过贴在悬空的PCB边缘，放在桌上不动都能读出10g的波动。</p></li>
+</ul>
+<hr/>
+<h2>最简设计参考</h2>
+<p>外围电路极其简单，电源脚就近放两个0.1μF陶瓷电容 decouple，SPI接口直接连MCU，INT脚接MCU外部中断就行，BOM成本加起来才几块钱。
+如果是电池供电的场景，VS和VDDIO可以共用同一个1.8V~3.3V的电源，省一路LDO。</p>
+<hr/>
+<h3>适合场景总结</h3>
+<ul>
+<li>低功耗冲击/跌落检测</li>
+<li>资产运输健康监测</li>
+<li>穿戴式运动防护（脑震荡、碰撞检测）</li>
+<li>工业设备振动监测</li>
+<li>低功耗IoT边缘节点</li>
+</ul>
+<p>你们用高g加速度计都踩过什么奇葩坑？评论区聊聊？</p>]]></description></item><item>    <title><![CDATA[最近挖到的宝：ADXL382 这款MEMS加速度计把低噪声/宽频/低功耗平衡到极致了]]></title>    <link>https://www.elecfans.com/d/9002646.html</link>    <guid>https://www.elecfans.com/d/9002646.html</guid>    <pubDate>2026-12-03 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002646" value="https://file1.elecfans.com/web3/M00/7E/4A/wKgzfWsRKLKAFviSAFopbVzRJxg002.pdf"/><h1>最近挖到的宝：<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL382 这款<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>加速度计把低噪声/宽频/低功耗平衡到极致了</h1>
+<p>最近做工业振动监测+耳机ANC的项目选型，翻到<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>这款新出的ADXL382，实测下来体验远超预期，今天把参数、设计注意点、踩过的小坑都整理出来，给需要的朋友做参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002646" target="_blank">ADXL382.pdf</a></p>
+<hr/>
+<h2>为啥我会选它？核心亮点直接戳痛点</h2>
+<p>之前选宽频加速度计总面临两难：要8kHz以上带宽的，噪声动不动上百μg/√Hz，功耗还高；要低噪声低功耗的，带宽最多2kHz，做<a href="https://www.hqchip.com/app/1537" target="_blank"><u>音频</u></a>级应用根本不够。ADXL382刚好把这几个点都解决了：</p>
+<ol>
+<li><strong>噪声真的低</strong>：XY轴44μg/√Hz、Z轴55μg/√Hz，同带宽的竞品基本是它的2倍，不用额外加滤波电路就能测微振动，甚至心音、地震波这种小<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>都能抓。</li>
+<li><strong>带宽够顶</strong>：最高8kHz，开数字均衡的话7.6kHz以内频响波动&lt;0.5dB，做主动降噪、高频振动监测完全不用考虑频响修正的问题。</li>
+<li><strong>功耗档位灵活</strong>：从高性能模式520μA，到最低功耗的ULP模式才33μA，甚至专门做了心音监测的HS模式，32μA就能跑出230μg/√Hz的噪声，做可穿戴健康设备也够打。</li>
+<li><strong><a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>是真的懂工业/消费级设计</strong>：除了常规SPI/<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>，居然自带I2S/TDM/PDM<a href="https://m.hqchip.com/app/1537" target="_blank"><u>音频接口</u></a>，做ANC的时候直接连<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>/Codec，省了中间采样转换的一堆外围电路，布线都少走好几根线。</li>
+</ol>
+<hr/>
+<h2>核心参数抠细节，选型前先看</h2>
+<h3>1. 测量性能参数（按常用场景列）</h3>
+<table>
+<thead>
+<tr>
+<th>量程可选</th>
+<th>±1<a href="https://m.elecfans.com/v/tag/1225/" target="_blank"><u>5g</u></a>/±30g/±60g</th>
+<th>非线性度（±15g档）</th>
+<th>0.25%FSR</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>THD（1kHz信号）</td>
+<td>0.1%FSR</td>
+<td>交叉轴灵敏度</td>
+<td>&lt;2.5%</td>
+</tr>
+<tr>
+<td>抗冲击</td>
+<td>10000g</td>
+<td>工作温度</td>
+<td>-40℃~125℃</td>
+</tr>
+</tbody>
+</table>
+<p>做结构健康监测、<a href="https://www.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>碰撞检测的，选±30/±60g量程足够；做ANC、可穿戴的用±15g档精度最高。</p>
+<h3>2. 功耗-带宽对应表，不用自己翻datasheet算</h3>
+<table>
+<thead>
+<tr>
+<th>工作模式</th>
+<th>信号链</th>
+<th>带宽</th>
+<th>典型<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a></th>
+<th>适合场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HP（高性能）</td>
+<td>16位Σ-Δ</td>
+<td>8kHz</td>
+<td>520μA</td>
+<td>高频振动监测、ANC</td>
+</tr>
+<tr>
+<td>RBW（降带宽）</td>
+<td>16位Σ-Δ</td>
+<td>4kHz</td>
+<td>350μA</td>
+<td>通用工业监测</td>
+</tr>
+<tr>
+<td>LP（低功耗）</td>
+<td>16位Σ-Δ</td>
+<td>2kHz</td>
+<td>200μA</td>
+<td>便携监测设备</td>
+</tr>
+<tr>
+<td>VLP</td>
+<td>12位SAR</td>
+<td>500Hz</td>
+<td>44μA</td>
+<td>普通运动检测</td>
+</tr>
+<tr>
+<td>ULP</td>
+<td>12位SAR</td>
+<td>50Hz</td>
+<td>33μA</td>
+<td>长期低功耗监测</td>
+</tr>
+<tr>
+<td>HS（心音）</td>
+<td>12位SAR</td>
+<td>400Hz</td>
+<td>32μA</td>
+<td>可穿戴心音、生命体征监测</td>
+</tr>
+</tbody>
+</table>
+<h3>3. 延迟参数，做低延迟应用必看</h3>
+<p>普通模式延迟大概350μs左右，开低延迟模式的话：</p>
+<ul>
+<li>I2S/TDM接口&lt;85μs</li>
+<li>PDM接口&lt;25μs
+做主动减震、实时姿态控制的完全够用。</li>
+</ul>
+<hr/>
+<h2>内置功能都是实用派，省了我半个月代码量</h2>
+<p>不得不说ADI现在的MEMS真的把常用功能都做进芯片里了，不用自己写复杂的<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>：</p>
+<ol>
+<li><strong>320字FIFO</strong>：ULP模式下能存2.1秒的三轴数据，平时主机可以睡大觉，等FIFO满了再唤醒读，系统功耗直接降一大截。还支持触发模式，碰撞/振动事件触发后，能存事件前的所有数据，做故障溯源太方便了。</li>
+<li><strong>活动/静止检测</strong>：支持参考模式，自动扣除重力加速度的影响，不会因为设备放置角度不对就误触发，还可以配置成联动模式，静止时切低功耗模式，活动时自动切高性能模式，不用主机来回切换模式。</li>
+<li><strong>单/双/三击检测</strong>：可穿戴、工业设备做唤醒交互直接用，不用额外加按键。</li>
+<li><strong>自测试功能</strong>：上电的时候跑一遍自测试，就能确认<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a><a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>部分和电路有没有问题，产测的时候省了好多校准步骤。</li>
+<li><strong>内置<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a></strong>：可以用来做温度漂移补偿，精度够的场景甚至能省个外置温感。</li>
+</ol>
+<hr/>
+<h2>实际设计踩过的小坑，你们别再踩了</h2>
+<ol>
+<li><strong>所有<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置必须在Standby模式下改</strong>：datasheet里提了一嘴很容易忽略，要是在测量模式下改配置，大概率只生效一半，我刚开始调试的时候卡了半天就是因为这个。</li>
+<li><strong>PDM模式增益要自己换算</strong>：PDM接口跳过了内部数字增益，XY轴的数据要乘以6.47，Z轴乘以3.66才是真实值，别拿到数据以为灵敏度不对。</li>
+<li><strong>布局注意事项</strong>：
+<ul>
+<li>尽量把芯片放在靠近<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>固定螺丝的位置，放在悬空的PCB位置容易把PCB振动当成被测振动，数据飘得离谱。</li>
+<li>芯片底下不要铺地铜，不然温度变化的时候应力会拉偏精度，datasheet给的PCB footprint直接用就行。</li>
+<li><a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>引脚的0.1μF去耦<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>必须紧贴引脚，电源噪声大的话再并联1μF陶瓷电容，不然噪声指标会变差。</li>
+</ul></li>
+<li><strong>低电压IO不用电平转换</strong>：VDDIO最低支持1.14V（常温下），跟1.2V、1.8V的主控直连就行，省了电平转换芯片。</li>
+<li><strong>焊接注意</strong>：LGA封装的推荐回流焊温度曲线按datasheet来，峰值260℃不超过40秒，别焊太久容易出应力偏移。</li>
+</ol>
+<hr/>
+<h2>适合哪些场景？</h2>
+<p>目前我用到的两个场景都完美适配：</p>
+<ul>
+<li>工业端：结构健康监测、高频振动分析、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>碰撞检测</li>
+<li>消费端：TWS耳机ANC、可穿戴健康监测、<a href="https://m.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>/AR姿态跟踪
+甚至地震监测、声学成像这种要求极高的场景，它的噪声和带宽也够打。</li>
+</ul>
+<p>ADI的MEMS一致性向来靠谱，我拿了10片样片测噪声偏差都在5%以内，批量生产不用做太多校准。最近调试下来稳定性也很好，需要宽频低噪声加速度计的朋友可以试试。</p>
+<h3>互动区</h3>
+<p>有没有用过这款的朋友？你们踩过啥其他坑？或者有同价位更好的推荐，评论区聊两句~</p>]]></description></item><item>    <title><![CDATA[踩坑实测+参数解读：ADXL380这颗低噪声宽带宽加速度计，凭啥通吃消费/工业振动场景]]></title>    <link>https://www.elecfans.com/d/9002647.html</link>    <guid>https://www.elecfans.com/d/9002647.html</guid>    <pubDate>2026-12-03 16:35:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002647" value="https://file1.elecfans.com/web3/M00/7E/53/wKgzfmsRKLOAYEjHAFzUcW9K1AM095.pdf"/><h1>踩坑实测+参数解读：<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL380这颗低噪声宽带宽加速度计，凭啥通吃消费/工业振动场景</h1>
+<p>最近接了两个需求，一个是TWS耳机的骨传导ANC振动拾取，要低噪声能捡<a href="https://www.hqchip.com/app/1537" target="_blank"><u>音频</u></a>频段的振动，功耗还要低；另一个是工业<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>的状态监测，要宽带宽、低延迟，还得扛10000g冲击。翻了一圈选型表，最后锁定了<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>刚更到Rev.A的ADXL380，对着104页的datasheet啃了一周，打板测了两周，把核心参数、踩过的坑、常用配置全整理出来了，需要的朋友直接抄作业。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002647" target="_blank">ADXL380.pdf</a></p>
+<hr/>
+<h2>一、核心亮点速读：挑加速度计先看这几个硬参数</h2>
+<p>这颗最吸引我的点就是<strong>同功耗下噪声最低，同噪声下<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>最全</strong>，几个核心参数直接对标工业级，消费级场景用完全是降维打击：</p>
+<ul>
+<li>噪声密度：XY轴低至20μg/√Hz，Z轴27μg/√Hz，吹口气都能检出振动，比同价位竞品低30%以上，心音、微振动、音频级<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>都能捡得到</li>
+<li>功耗档位灵活：最高性能HP模式340μA，最低ULP模式仅33μA，穿戴类低功耗场景也能扛</li>
+<li>带宽拉满到4kHz：开数字校正的话3.8kHz以内平坦度&lt;0.5dB，不用额外做频响校准，做ANC直接用</li>
+<li>接口覆盖全：控制用SPI/<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>，高速数据输出直接支持I2S/TDM/PDM音频格式，不用<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>中间转码，省资源还降延迟</li>
+<li>内置功能全：320字FIFO、单/双/三击检测、活动/非活动唤醒、<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>，能把系统功耗压到最低</li>
+<li>抗造：10000g<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>冲击，-40℃~125℃工作温区，工业场景随便造</li>
+</ul>
+<hr/>
+<h2>二、核心参数拆解：这些细节datasheet不会直接告诉你</h2>
+<h3>1. 量程&amp;功耗&amp;噪声的trade-off，按需选就行</h3>
+<table>
+<thead>
+<tr>
+<th>ADXL380分7种工作模式，对应不同的信号链（16位<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>Σ-Δ /12位低功耗SAR），我整理了常用场景的选型参考：</th>
+<th>模式</th>
+<th>信号链</th>
+<th>典型功耗</th>
+<th>典型噪声（XY轴）</th>
+<th>带宽</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HP</td>
+<td>Σ-Δ</td>
+<td>340μA</td>
+<td>20μg/√Hz</td>
+<td>4kHz</td>
+<td>ANC、振动监测、高精度惯性测</td>
+</tr>
+<tr>
+<td>RBW</td>
+<td>Σ-Δ</td>
+<td>250μA</td>
+<td>23μg/√Hz</td>
+<td>2kHz</td>
+<td>对带宽要求不高的高精度场景</td>
+</tr>
+<tr>
+<td>LP</td>
+<td>Σ-Δ</td>
+<td>140μA</td>
+<td>39μg/√Hz</td>
+<td>1kHz</td>
+<td>平衡功耗和精度的场景</td>
+</tr>
+<tr>
+<td>VLP</td>
+<td>SAR</td>
+<td>44μA</td>
+<td>94μg/√Hz</td>
+<td>500Hz</td>
+<td>普通运动检测</td>
+</tr>
+<tr>
+<td>ULP</td>
+<td>SAR</td>
+<td>33μA</td>
+<td>160μg/√Hz</td>
+<td>50Hz</td>
+<td>待机唤醒、低功耗运动触发</td>
+</tr>
+<tr>
+<td>HS</td>
+<td>SAR</td>
+<td>32μA</td>
+<td>71μg/√Hz（Z轴）</td>
+<td>400Hz</td>
+<td>穿戴设备心音检测</td>
+</tr>
+</tbody>
+</table>
+<p>额外提一句，这颗的偏置稳定性做到了6.5μg，长时间漂移极小，做短时惯性导航的朋友都懂这个参数有多香，不用频繁做校准。</p>
+<h3>2. 带宽&amp;延迟：低延迟场景直接冲</h3>
+<p>最高4kHz带宽刚好覆盖音频频段，开数字校正后3.8kHz以内频响波动不到0.5dB，我实测下来20Hz~3.5kHz的增益差不到0.3dB，做ANC完全不用再做频响校准，省了好多量产校准的活。
+延迟方面更是惊喜：</p>
+<ul>
+<li>普通模式I2S/TDM输出延迟&lt;110μs，PDM输出&lt;50μs</li>
+<li>开低延迟模式（需要外部768kHz<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>）延迟能压到95μs
+做低延迟ANC、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>碰撞检测、冲击预警的场景，这个延迟完全够打，比竞品快了近一倍。</li>
+</ul>
+<h3>3. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>灵活性：省电平转换的钱</h3>
+<p>供电域分三路：</p>
+<ul>
+<li>VS：2.25V~3.6V，内部带<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>转1.8V给内核供电，也可以把VS接地，直接给V1P8脚喂1.8V外部电源，适合电源受限的穿戴场景</li>
+<li>VDDIO：1.14V~3.6V，直接接1.8V/3.3V的MCU IO都可以，不用额外加电平转换芯片，BOM成本直接降几块钱。</li>
+</ul>
+<hr/>
+<h2>三、实用功能踩坑指南：这些坑我替你们踩过了</h2>
+<h3>1. 接口选择注意这几个坑</h3>
+<ul>
+<li>控制用SPI/I2C：I2C地址靠ASEL0（<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>O脚）和ASEL1（CS脚）电平配置，共4个可选地址，挂多颗也不冲突，注意I2C高速模式最高3.4MHz，SPI最高8MHz</li>
+<li>高速输出优先选I2S/TDM/PDM：尤其是PDM模式，直接出1bit音频流，对接Codec/<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>不用转码，延迟最低，<strong>注意PDM模式只支持±8g/±16g量程，选±<a href="https://www.elecfans.com/v/tag/9979/" target="_blank"><u>4g</u></a>开PDM会读不到数，我一开始栽过这个坑</strong></li>
+<li>PDM模式要自己补增益：PDM绕过了内部数字增益，XY轴读数要乘4.22，Z轴乘2.53才能和其他模式的读数对齐，datasheet把这个公式藏在<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>章节里，别漏看。</li>
+</ul>
+<h3>2. FIFO是真的好用，但要注意容量</h3>
+<p>320字的FIFO，ULP模式50Hz采样的话能存2.1秒的数据，MCU可以完全睡死，到FIFO水位线再唤醒读，系统功耗直接降一个数量级。
+还有触发模式：可以配置成检测到冲击/活动后，保留触发前的N条数据，做摔倒检测、设备冲击溯源太合适了，不用一直轮询读数。
+注意：FIFO容量会随开启的通道数变，开三轴+温度是320字，只开三轴的话是318字，算水位线的时候别算错了。</p>
+<h3>3. 低功耗唤醒功能省了好多代码</h3>
+<p>内置的活动/非活动检测、tap检测全是硬件实现，不用MCU跑<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>：</p>
+<ul>
+<li>活动检测支持「参考模式」：自动减去重力的静态偏移，不会因为设备倾斜就误触发，做穿戴唤醒太实用了</li>
+<li>支持loop模式：硬件自动切换活动/非活动检测，连中断都不用清，省了好多逻辑代码</li>
+<li>tap检测支持单/双/三击，阈值、间隔时间都可以配，做耳机的触控、设备的按键唤醒完全够用。</li>
+</ul>
+<hr/>
+<h2>四、上手必看：几个最容易踩的坑</h2>
+<p>我调试的时候踩了好几个低级坑，列出来给大家避避：</p>
+<ol>
+<li><strong>所有配置必须在待机模式下改</strong>：运行模式下改寄存器不生效，切工作模式也必须先切待机，再切目标模式，不能直接从HP切到ULP，会出奇怪的问题</li>
+<li>进测量模式之后要等2ms再读数，不然输出是未稳定的无效值</li>
+<li>焊的时候注意温度曲线：无铅工艺峰值260±5℃，这颗是2.9x2.8mm的LGA封装，别烫太久</li>
+<li>挂载SPI总线上如果有其他高频设备，最好加个隔离，不然会影响噪声性能，我一开始和15MHz的Flash挂同一条SPI，噪声涨了5μg/√Hz，分开之后就正常了</li>
+</ol>
+<h3>给个最常用的配置例程：HP模式+I2S输出做ANC</h3>
+<pre><code class="language-c">// 1. 先切待机模式
+adxl380_wri<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>_reg(ADXL380_REG_OP_MODE, 0x00);
+// 2. 开XYZ三轴
+adxl380_write_reg(ADXL380_REG_DIG_EN, 0x70);
+// 3. 配置I2S参数：32bit位宽、50%占空比FSYNC
+adxl380_write_reg(ADXL380_REG_SPT_CFG0, 0x00);
+adxl380_write_reg(ADXL380_REG_SPT_CFG1, 0x88);
+adxl380_write_reg(ADXL380_REG_SPT_CFG2, 0x1A);
+// 4. 开启音频模式+HP模式+±4g量程
+adxl380_write_reg(ADXL380_REG_OP_MODE, 0x1C);
+// 5. 等2ms再读数据
+delay_ms(2);</code></pre>
+<hr/>
+<h2>最后说下适用场景</h2>
+<p>这颗我测下来几乎没有明显短板，以下场景直接闭眼冲：</p>
+<ul>
+<li>消费类：TWS耳机ANC、穿戴设备心音/运动检测、AR/<a href="https://m.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>姿态追踪</li>
+<li>工业类：设备状态监测、机器人碰撞检测、地震成像、冲击检测</li>
+<li>汽车类：车载ANC、车身振动监测</li>
+</ul>
+<p>你们要是用这颗踩过什么其他坑，也可以在评论区聊，我整理的漏了的也欢迎补充~</p>]]></description></item><item>    <title><![CDATA[玻璃基板TGV工艺技术讲解]]></title>    <link>https://www.elecfans.com/d/9002651.html</link>    <guid>https://www.elecfans.com/d/9002651.html</guid>    <pubDate>2026-12-03 16:37:00</pubDate>    <description><![CDATA[<p>
+	文章来源：学习那些事</p>
+<p>
+	原文作者：小研同学</p>
+<p>
+	本文介绍了玻璃基板工艺技术。 </p>
+<p>
+	随着<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>与高性能计算芯片向大尺寸、多芯粒（Chiplet）集成方向演进，传统有机封装基板在翘曲控制、布线密度与高频损耗方面逐渐逼近极限。玻璃凭借热膨胀系数可调、表面平整度高、介电损耗低及可面板级加工等特性，被视为下一代封装基板的核心候选材料。玻璃通孔（Through Glass Via，TGV）是实现玻璃基板上下表面垂直电互连的关键结构，其工艺水平直接决定了玻璃基板的互连密度与可靠性。本文系统梳理TGV工艺的完整流程，重点阐述激光诱导深度刻蚀（LIDE）等主流成孔技术、种子层沉积与电镀填充等金属化技术，分析热<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>失配引发的典型失效机理，并总结截至2026年的产业化进展与发展趋势。</p>
+<p>
+	1 为什么要在玻璃上“打孔”</p>
+<p>
+	<a href="https://bbs.elecfans.com/group_67" target="_blank"><u>芯片封装</u></a>基板可以形象地理解为芯片的“地基”与“交通网”：它一方面在机械上承托芯片，另一方面通过多层布线把芯片上数以万计的微小焊点“扇出”到印制电路板上。长期以来，高端<a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>普遍采用以ABF（Ajinomoto Build-up Film）积层膜为代表的有机基板。然而，当封装尺寸增大到数个光罩面积、内部集成多颗计算芯粒与高带宽存储器（HBM）时，有机材料的固有短板开始显现：其模量较低、热膨胀系数（C<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>）与硅芯片差异较大，在回流焊等热过程中易发生翘曲；同时表面粗糙度限制了细线宽/线距的进一步微缩。</p>
+<p>
+	硅中介层（Silicon Interposer）配合硅通孔（TSV）虽能提供极高的布线密度，但受限于晶圆尺寸、成本高昂，且硅本身属于<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>，在高频下存在较大的衬底损耗。玻璃则兼具二者之长：它是优良的绝缘体，尺寸稳定、表面极为平整，又可以像显示面板一样以大尺寸方形面板形式加工。要让玻璃真正承担基板功能，就必须在其内部制作贯穿上下表面的导电通道——这正是TGV技术所要解决的核心问题。</p>
+<p>
+	通俗地说，TGV工艺就是“先在玻璃上打出成千上万个比头发丝还细的孔，再把孔用铜填满”，从而在玻璃两面之间搭建起垂直的<a href="https://m.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>“电梯”。看似简单的两步，背后却涉及激光物理、湿法化学、电化学沉积与热机械可靠性等多学科问题。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmAHNNAAADlPCy_rwY078.png" alt="8630620c-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图1玻璃芯基板在芯片与主板之间的位置</p>
+<p>
+	2 玻璃基板的材料特性</p>
+<p>
+	玻璃并不是一种单一材料。用于封装的玻璃主要包括硼硅酸盐玻璃、铝硅酸盐玻璃（含无碱玻璃）与熔融石英等，它们在热学、化学与力学性能上差异显著，并直接影响后续的刻蚀速率、电镀附着力与可靠性。选择玻璃种类是TGV工艺设计的第一步。</p>
+<p>
+	玻璃作为基板芯层的主要优势可概括为以下几点：</p>
+<p>
+	●热膨胀系数可调：通过调整玻璃组分，CTE可在约3～10 ppm/K范围内设计，使其与硅芯片（约2.6 ppm/K）或<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>实现更好的匹配，从而抑制翘曲。</p>
+<p>
+	●优异的介电性能：玻璃的介电常数较低且介质损耗角正切（tan δ）很小，<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>在高频下的传输损耗与串扰明显低于硅，有利于高速SerDes与毫米波<a href="https://m.elecfans.com/v/tag/105/" target="_blank"><u>射频</u></a>应用。</p>
+<p>
+	●高平整度与尺寸稳定性：玻璃表面粗糙度可达纳米级，刚度高，有利于实现更精细的线宽/线距和更高的光刻对准精度。</p>
+<p>
+	●面板级加工潜力：玻璃可加工成如510 mm × 515 mm的大尺寸面板，单位面积成本有望低于晶圆级硅中介层。</p>
+<p>
+	当然，玻璃也存在明显短板：其导热系数仅约1 W/(m·K)量级，远低于硅（约150 W/(m·K)），散热需借助金属化通孔等辅助结构；同时玻璃属于脆性材料，对微裂纹极为敏感，常常“无征兆”地断裂，这对加工、搬运和划片提出了严苛要求。</p>
+<p>
+	表1 封装基板芯层材料典型特性对比（数值为典型量级，因牌号而异）</p>
+<p>
+	</p>
+<table><tbody><tr><td>
+				性能指标</td>
+			<td>
+				玻璃</td>
+			<td>
+				硅</td>
+			<td>
+				有机（ABF/BT类）</td>
+		</tr><tr><td>
+				电学属性</td>
+			<td>
+				绝缘体</td>
+			<td>
+				半导体</td>
+			<td>
+				绝缘体</td>
+		</tr><tr><td>
+				CTE（ppm/K）</td>
+			<td>
+				约3～10，可调</td>
+			<td>
+				约2.6</td>
+			<td>
+				约10～17</td>
+		</tr><tr><td>
+				高频介电损耗</td>
+			<td>
+				低</td>
+			<td>
+				较高（衬底损耗）</td>
+			<td>
+				中等</td>
+		</tr><tr><td>
+				导热系数（W/(m·K)）</td>
+			<td>
+				约1</td>
+			<td>
+				约150</td>
+			<td>
+				约0.3～1</td>
+		</tr><tr><td>
+				表面平整度</td>
+			<td>
+				极高</td>
+			<td>
+				极高</td>
+			<td>
+				一般</td>
+		</tr><tr><td>
+				加工形态</td>
+			<td>
+				晶圆/大尺寸面板</td>
+			<td>
+				晶圆</td>
+			<td>
+				面板</td>
+		</tr><tr><td>
+				主要短板</td>
+			<td>
+				脆性、导热差、金属附着难</td>
+			<td>
+				成本高、尺寸受限</td>
+			<td>
+				翘曲、细线微缩受限</td>
+		</tr></tbody></table><p>
+	</p>
+<p>
+	3 TCV工艺总流程</p>
+<p>
+	一个完整的TGV制程通常可划分为“成孔”与“金属化”两大阶段，并穿插清洗、检测与平坦化等辅助工序。典型流程如下：</p>
+<p>
+	①来料检验与清洗：检查玻璃厚度均匀性、翘曲度与表面缺陷，去除有机污染与颗粒。</p>
+<p>
+	②通孔成形：采用激光诱导刻蚀、激光直接烧蚀或光敏玻璃等方法形成通孔或盲孔。</p>
+<p>
+	③孔形检测：测量孔径、锥度（Taper）、圆度、侧壁粗糙度，并排查微裂纹与残渣。</p>
+<p>
+	④种子层沉积：在孔壁与表面形成粘附层/阻挡层及铜种子层，为电镀提供导电起点。</p>
+<p>
+	⑤电镀填充：以保形电镀或实心填充方式将铜沉积于孔内。</p>
+<p>
+	⑥退火与平坦化：通过退火释放应力、稳定晶粒，再以化学机械抛光（CMP）去除表面多余铜层。</p>
+<p>
+	⑦双面再布线：在玻璃上下表面制作再布线层（RDL）或积层线路，完成与芯片及PCB的互连。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtmAbf71AABchffwgr4680.png" alt="8681bc92-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图2TGV实心填铜与双面再布线工艺示例（a–d）从备片、成孔和镀铜到退火、平坦化；（e–h）完成双面再布线、去胶、种子层刻蚀与钝化。</p>
+<p>
+	4 成孔工艺：如何在玻璃上打出好孔</p>
+<p>
+	成孔是TGV的“第一道关口”。玻璃硬而脆，若像PCB那样用机械钻头钻孔，极易引发崩边和微裂纹，因此业界主要依靠非接触式的激光与化学方法。评价成孔质量的核心指标包括：孔径与深宽比（Aspect Ra<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>o）、锥度、侧壁粗糙度、孔位精度、加工速度，以及是否引入微裂纹与残余应力。</p>
+<p>
+	4.1 激光诱导深度刻蚀（LIDE）</p>
+<p>
+	激光诱导深度刻蚀（Laser-Induced Deep Etching，LIDE）是目前最受关注的TGV成孔路线，由德国LPKF公司推动产业化，本质上是“激光改性+选择性湿法刻蚀”的两步法。</p>
+<p>
+	第一步：激光改性。利用超短脉冲激光（皮秒或飞秒级）并配合贝塞尔光束（Bessel Beam）等长焦深光学整形，使激光能量沿预定孔路径贯穿整个玻璃厚度。由于脉冲极短、峰值功率极高，玻璃通过多光子吸收等非线性过程在焦线区域发生局部结构改变，但此时并不去除材料，也几乎不产生热影响区。打个比方，这一步就像在玻璃内部“画出一条看不见的虚线”。</p>
+<p>
+	第二步：选择性刻蚀。将玻璃浸入氢氟酸（HF）基或氢氧化钾（KOH）基刻蚀液中。被激光改性的区域刻蚀速率显著高于未改性区域，于是刻蚀液沿着“虚线”优先向内推进，最终形成通孔。通过控制刻蚀时间即可调节孔径。</p>
+<p>
+	这一方法的突出优点是速度快、无裂纹。该类工艺的结构化速度可达约每秒5000个孔，适用于50～200 μm厚的标准封装玻璃，孔径约10～50 μm，锥角可控制在5°以内。其主要局限在于孔壁通常仍存在一定锥度，且刻蚀液属于高危化学品，需要严格的工艺安全管理。近年来，研究者通过飞秒激光单脉冲/脉冲串（Bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t）模式与KOH基各向异性刻蚀相结合，已实现更直、更小孔径的高深宽比TGV。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmARBgQAAA7vgQhZHg270.png" alt="86dd28e8-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图3LIDE工艺中的激光改性与选择性湿法刻蚀.左图虚线表示激光改性轨迹，中图箭头表示湿蚀时孔壁的扩展方向，右图为成孔后的剖面示意。</p>
+<p>
+	4.2 激光直接烧蚀</p>
+<p>
+	激光直接烧蚀（Laser Ablation）是最直观的方法：利用CO₂激光（约10.6 μm，玻璃强吸收）、紫外激光或超短脉冲激光直接将玻璃熔化、汽化去除，逐层向下推进直至打穿。其设备简单、无需湿法刻蚀，但热作用会在孔口周围形成凸起（熔渣、隆起），并在孔壁附近引入热影响区和微裂纹，孔形通常呈明显锥形。对于对可靠性要求极高的高端封装基板，单纯烧蚀往往需要配合后续刻蚀或退火修复。</p>
+<p>
+	4.3 光敏玻璃法</p>
+<p>
+	光敏玻璃（Photosensitive Glass，如Foturan等）的组分中含有感光离子。其工艺类似半导体光刻：先通过掩模进行紫外曝光，再经热处理使曝光区析出微晶相，最后利用HF选择性刻蚀晶化区域，从而一次性形成大批量孔或复杂三维结构。其优点是可并行加工、图形自由度高；缺点在于需使用特种玻璃，材料成本与可选牌号受限，难以直接匹配主流封装玻璃体系。</p>
+<p>
+	4.4 其他成孔方法</p>
+<p>
+	此外，还有喷砂（Sandblasting）、电化学放电加工（ECDM）、深反应离子刻蚀（DRIE/ICP-RIE）等路线。喷砂成本低但孔径较大、精度有限；等离子体干法刻蚀精度高但玻璃刻蚀速率慢、成本高，多用于熔融石英等特定场景。目前各类方法仍并存，业界尚未完全收敛到单一标准路线，但LIDE类“激光改性+刻蚀”方案在封装基板领域的认可度最高。</p>
+<p>
+	表2 主要TGV成孔方法对比</p>
+<p>
+	</p>
+<table><tbody><tr><td>
+				方法</td>
+			<td>
+				基本原理</td>
+			<td>
+				主要优点</td>
+			<td>
+				主要局限</td>
+		</tr><tr><td>
+				激光诱导深度刻蚀（LIDE）</td>
+			<td>
+				超快激光改性+选择性湿法刻蚀</td>
+			<td>
+				速度快、无微裂纹、孔径小</td>
+			<td>
+				存在锥度，需HF/KOH化学品</td>
+		</tr><tr><td>
+				激光直接烧蚀</td>
+			<td>
+				激光熔化/汽化去除材料</td>
+			<td>
+				工艺简单、无需湿法</td>
+			<td>
+				热影响区、熔渣与微裂纹</td>
+		</tr><tr><td>
+				光敏玻璃</td>
+			<td>
+				紫外曝光+热处理晶化+刻蚀</td>
+			<td>
+				可并行加工、图形灵活</td>
+			<td>
+				依赖特种玻璃，成本较高</td>
+		</tr><tr><td>
+				喷砂</td>
+			<td>
+				磨料高速冲蚀</td>
+			<td>
+				成本低</td>
+			<td>
+				孔径大、精度低</td>
+		</tr><tr><td>
+				干法刻蚀（DRIE等）</td>
+			<td>
+				等离子体化学/物理刻蚀</td>
+			<td>
+				侧壁质量好、精度高</td>
+			<td>
+				刻蚀速率低、成本高</td>
+		</tr></tbody></table><p>
+	</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmAH6GoAAII-LRPqFo812.png" alt="873b670a-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图4激光诱导刻蚀形成的TGV阵列与孔截面</p>
+<p>
+	5 金属化工艺：如何把孔“填实导通”</p>
+<p>
+	5.1 核心难点</p>
+<p>
+	如果说成孔是“修路”，金属化就是“铺设电缆”。与硅相比，玻璃金属化面临两大先天困难：其一，玻璃表面极为光滑且化学惰性，铜与玻璃之间缺乏有效的化学键合与机械锚定，附着力天然较弱；其二，TGV往往具有较高的深宽比，要在细长孔壁上均匀覆盖种子层、并实现无空洞填充，难度很大。</p>
+<p>
+	5.2 种子层沉积</p>
+<p>
+	种子层是电镀的“导电起跑线”。常见方案是先以物理气相沉积（PVD，如磁控溅射）沉积钛（Ti）、铬（Cr）等粘附/阻挡层，再沉积铜种子层。由于溅射具有方向性，深孔内壁中下部覆盖往往不足，因此也会采用原子层沉积（ALD）、化学镀（Electroless Plating）或引入金属氧化物等增粘层，以提升高深宽比孔的台阶覆盖率与结合强度。</p>
+<p>
+	5.3 电镀填充</p>
+<p>
+	按照孔内铜的形态，TGV金属化主要分为两类：</p>
+<p>
+	●保形电镀（Conformal Plating）：仅在孔壁上沉积一层铜膜，孔<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>保留空腔，后续可填充树脂。其电镀时间短、热应力较小，常用于射频等对<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>承载要求不高的场景。</p>
+<p>
+	●实心填充（Full Fill）：将孔完全用铜填满，导电与导热性能更好，但必须避免孔内出现空洞（Void）与缝隙（Seam）。</p>
+<p>
+	实现无空洞实心填充的关键在于“自下而上”（Bottom-up）的超填充机制。电镀液中通常同时加入加速剂、抑制剂与整平剂三类添加剂：抑制剂优先吸附在孔口和表面以减缓沉积，加速剂在孔底富集以促进沉积，使铜像“灌水”一样从孔底逐步向上生长，避免孔口提前封口而在内部留下空洞。对于双面开口的通孔，业界还常利用“X形”或“蝴蝶形”孔型，先在孔中部形成铜桥（Bridging），再从中间向两端分别填充。</p>
+<p>
+	除电镀铜外，以导电浆料塞孔（Conductive Paste Plugging）作为替代架构也受到关注，其工艺更简单、成本更低，但电导率和可靠性仍需针对具体应用进行评估。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtqARoJPAAE8KQj9cM0204.png" alt="879bf458-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图5实心填铜和保形镀铜的TGV截面（SEM）</p>
+<p>
+	5.4 退火、平坦化与再布线</p>
+<p>
+	电镀完成后，需要进行退火以促进铜晶粒长大、释放内应力；随后通过CMP去除表面多余铜（Overburden），获得平整表面；最后在玻璃两侧制作RDL或积层线路。由于玻璃表面平整，RDL可实现比有机基板更细的线宽/线距，这也是玻璃基板提升互连密度的关键所在。</p>
+<p>
+	6 可靠性挑战与失效机理</p>
+<p>
+	TGV的可靠性问题本质上是“两种性格迥异的材料被强行绑在一起”。铜的CTE约为17 ppm/K，而封装玻璃通常仅为3～10 ppm/K。在回流焊、热循环等温度变化过程中，铜柱与周围玻璃的膨胀收缩不同步，由此产生显著的热机械应力，主要表现为：</p>
+<p>
+	●铜胀出（Cu Protrusion）：受热后铜柱沿轴向挤出玻璃表面，可能顶裂上方的RDL或介质层。</p>
+<p>
+	●界面分层：铜与玻璃（或粘附层）界面结合力不足时，在应力作用下发生剥离。</p>
+<p>
+	●玻璃开裂：通孔周围出现径向或环向裂纹；若成孔阶段已存在微裂纹，会在应力下扩展并导致整板断裂。</p>
+<p>
+	●填充缺陷诱发失效：孔内空洞和缝隙会造成<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>升高、局部过热，并成为应力集中点。</p>
+<p>
+	应对策略通常包括：优化孔形以减小应力集中、选用CTE更匹配的玻璃牌号、采用保形电镀或树脂填充降低铜体积、优化退火制度，以及在设计层面合理控制TGV间距与布局。此外，玻璃的脆性还对整个制程的搬运、夹持与划片（Dicing）提出了新要求，这往往被视为从实验室走向量产的“系统性挑战”。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtqAL4tpAAC0NeW5Ntc687.png" alt="880b9182-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
+<p>
+	图6温度循环后TGV邻近RDL边缘的玻璃裂纹</p>
+<p>
+	7 产业化进展</p>
+<p>
+	近年来，玻璃基板与TGV已从实验室走向中试与早期量产阶段，但各家时间表存在差异，且多次出现推迟。根据公开报道：</p>
+<p>
+	●<a href="https://www.elecfans.com/tags/intel/" target="_blank"><u>Intel</u></a>：较早公布玻璃基板路线，并于2025年初展示了可启动Windows系统的玻璃芯基板样机；业内报道其投资超过10亿美元推进量产，并与相关供应链开展TGV合作。</p>
+<p>
+	●SKC / Absolics：在美国佐治亚州建设专用玻璃基板工厂，并获得美国《芯片法案》资金支持；其量产计划曾多次推迟，2026年公开报道显示已进入客户<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>阶段，量产目标在2026年底至2027年之间。</p>
+<p>
+	●<a href="https://www.elecfans.com/tags/三星/" target="_blank"><u>三星</u></a><a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>（SEMCO）：在世宗工厂运营玻璃基板试产线，并于2026年7月与东友精细化工（Dongwoo Fine-Chem）组建玻璃芯合资企业，目标2027年下半年开始生产。</p>
+<p>
+	●大日本印刷（DNP）：于2025年12月在日本启动510 mm × 515 mm面板规格的TGV玻璃芯基板中试线，计划2026年起送样、2028财年实现全面量产。</p>
+<p>
+	●中国产业链：多家企业在玻璃原片、TGV激光设备、金属化材料与基板制造环节加速布局，部分面板级TGV设备已实现批量出货。</p>
+<p>
+	市场研究机构普遍认为，玻璃芯基板的规模化量产大致集中在2027～2030年间，台积电等头部封装厂的大规模导入可能更晚。总体而言，TGV成孔质量、金属化均匀性与热机械可靠性仍是制约其大规模产业化的关键瓶颈。</p>
+<p>
+	结论</p>
+<p>
+	TGV是玻璃基板实现垂直互连的“咽喉”工艺。从技术路线看，以LIDE为代表的“超快激光改性+选择性刻蚀”已成为高质量成孔的主流方向；金属化方面，高深宽比孔的种子层覆盖与无空洞自下而上填充是核心攻关点；可靠性方面，铜–玻璃热膨胀失配所带来的胀出、分层与开裂问题，需要从材料、结构与工艺三个层面协同解决。</p>
+<p>
+	展望未来，TGV技术将朝着更小孔径、更高深宽比、更大面板尺寸与更高良率的方向发展，并与<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>共封装、高频射频等新兴应用深度融合。随着设备、材料与工艺标准的逐步成熟，玻璃有望成为继有机基板与硅中介层之后，支撑<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代先进封装的新一代基础材料。</p>]]></description></item><item>    <title><![CDATA[南京要造1000亿鸿蒙产业，最缺的是老师]]></title>    <link>https://www.elecfans.com/d/9002720.html</link>    <guid>https://www.elecfans.com/d/9002720.html</guid>    <pubDate>2026-12-03 16:38:00</pubDate>    <description><![CDATA[<p style="text-align:center;"/><p style="margin-left:0;">11月28日，南京扬子江国际会议<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>，7600多人挤进一场技术年会。800多家企业、250多所高校院所，场面像一次<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>赶集。</p><p style="margin-left:0;">同一天，一份文件在这里发布：《南京市开源<a href="https://www.elecfans.com/v/tag/40/" target="_blank"><u>鸿蒙</u></a>智能体发展行动计划（2026—2028年）》。</p><p style="margin-left:0;">文件里有三个数字：到2028年底，开源鸿蒙智能体标杆场景10个以上，生态企业100家以上，相关企业营收规模突破1000亿元。</p><p style="margin-left:0;">1000亿。这是一座城市给一个<a href="https://m.elecfans.com/v/tag/527/" target="_blank"><u>操作系统</u></a>生态开的价码。</p><p style="margin-left:0;">而南京手里现有的牌是：50多家鸿蒙生态伙伴，150款通过<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>的软硬件产品。</p><p style="margin-left:0;">从50到100，从150款产品到1000亿，中间隔着三年。也隔着一样东西：人。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>一、先看南京手里到底有什么牌</strong></p><p style="margin-left:0;">南京敢把"千亿"写进目标，底气不是口号。</p><p style="margin-left:0;">2025年，南京软件业务收入1.02万亿元，同比增长16.7%，成为全市第一个万亿级产业集群。全市集聚重点涉软企业4900多家，软件从业人员约90万人，软件相关创新载体超过500个，其中国家级公共服务平台12个。</p><p style="margin-left:0;">在开源鸿蒙这条链上，南京也确实是少数几个跑在前面的城市：10家开源鸿蒙主仓代码核心贡献企业，150款通过开放原子开源基金会认证的软硬件产品，50家供给侧生态伙伴，数量在全国城市里居前列。</p><p style="margin-left:0;">90万软件从业人员。这是全国任何一座城市都会羡慕的人力池。</p><p style="margin-left:0;">但我想问一个不太客气的问题：这90万人里，真正在开源鸿蒙上写过一行代码、调过一个驱动、提交过一次合并请求的，有多少？</p><p style="margin-left:0;">软件人从来不等于底座人。</p><p style="margin-left:0;"><strong>二、十大场景里，"教育"被单独列了一条</strong></p><p style="margin-left:0;">这次同步发布的，是南京十大领域开源鸿蒙场景：地铁、城建、工业、文体、医疗、教育、警务、水务、电力、智慧园区。</p><p style="margin-left:0;">每一条都写着具体去处。地铁，试点建设鸿蒙绿智车站，<a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>和闸机基于"开源鸿蒙+星闪"自动配对，身份识别和支付一起完成，老人不用再翻手机找乘车二维码，走过去就是无感通行。工业，构建"钢鸿OS"钢铁行业发行版。文体，在老门东做商户、闸机、文创终端互联的文旅服务网。</p><p style="margin-left:0;">场景就是订单。这是开源生态最缺的东西，比代码稀缺得多。</p><p style="margin-left:0;">目前南京已协同推动政务与公共服务领域超过400款移动端应用完成鸿蒙适配，地铁、青奥体育公园等场景也在推进。企业拿到的不只是补贴，是真实环境里的验证机会。</p><p style="margin-left:0;">十大场景里，"教育"这一条最特别。其他九条写的是采购和建设，它写的是培养。</p><p style="margin-left:0;">一座城市把教育写进产业行动计划，说明它已经意识到：订单可以靠文件下发，人不行。</p><p style="margin-left:0;"><strong>三、全国这张人才网，盘子已经不小</strong></p><p style="margin-left:0;">先看供给端的家底。截至今年11月，开源鸿蒙社区汇聚760多家社区伙伴、1.4万多名代码贡献者，代码规模超过1.5亿行，2600多款产品通过兼容性测评，行业发行版达到120个。</p><p style="margin-left:0;">高校侧的数字更值得细看：40多家高校技术俱乐部、110多家开发者社团、50多家技能工坊（其中还包括2所东南亚院校），开源鸿蒙的火已经点到200多所高校。</p><p style="margin-left:0;">再往外一层，鸿蒙课程已覆盖650多所高校，46万多名学生注册成为开发者。</p><p style="margin-left:0;">46万人。这个池子，全世界任何一个操作系统社区都没有。</p><p style="margin-left:0;">但盘子和底座，是两件事。盘子是选课人数，底座是能改内核的人。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>四、真正的卡点，是"谁来教"</strong></p><p style="margin-left:0;">11月28日大会现场，有一场不太起眼但很关键的仪式：开源鸿蒙教育委员会致谢仪式。新选举产生的15位委员正式履新，下设教学共建、专业建设、产教融合、运营四个工作组。</p><p style="margin-left:0;">任务写得很具体：聚焦微教材与样板课建设，保障2027年各项目落地，打通从"知识转化"到"评价认证"的教育闭环。</p><p style="margin-left:0;">请注意这个时间：2027年。也就是说，成套的微教材和可复制的样板课，最快也要一年之后才能成规模铺开。</p><p style="margin-left:0;">同一场大会上，南京大学软件学院教授武港山讲了一个闭环，八个字分四步：课堂筑基、社团孵化、真机交付、科研反哺。他以南京大学开源鸿蒙技术俱乐部为例，谈<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代软件工程人才怎么和生态真正接上。</p><p style="margin-left:0;">这四个词，每一个都指向同一件事：学生得摸到真机，得交出真东西。</p><p style="margin-left:0;">问题就出在这里。能带着学生做"真机交付"的老师，比会讲ArkTS语法的老师少得多。</p><p style="margin-left:0;">一个老师要从"讲页面跳转"走到"讲驱动框架、内核裁剪、分布式软总线联调"，中间隔着几个学期的自我改造。而高校的考核表上，这门课算不算成果，往往还是另一回事。</p><p style="margin-left:0;">企业招人时不看你会不会写页面。页面谁都会写。企业缺的是能把一款陌生设备从"跑不起来"调到"通过测评"的人。</p><p style="margin-left:0;"><strong>五、有一个老师，已经把教材捐进了社区</strong></p><p style="margin-left:0;">上海交通大学的夏虞斌，做了一件很多人想过但没做的事：把教材里的教学操作系统，贡献进了开源鸿蒙社区。</p><p style="margin-left:0;">去年，他还带着30多位学生，跟着华为<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>深入大厂一线做适配优化。</p><p style="margin-left:0;">这两件事合起来的意义，比"30多个学生"大得多：教学操作系统进了主线，意味着这门课的作业和社区主干代码是同一套东西。学生在课上改的一行代码，有可能真的被合并进去。</p><p style="margin-left:0;">这就是"课堂直连主线"。它一旦跑通，教材、实验、作业、评价、认证，全部可以顺着这条线重排。</p><p style="margin-left:0;">如果只有一所学校走通，它是新闻；如果有50所学校走通，它才叫生态。</p><p style="margin-left:0;"><strong>六、1000亿不是钱的问题，是定义权的问题</strong></p><p style="margin-left:0;">南京这份文件里，还有一个容易被忽略的抓手：鸿蒙OPC社区，也就是"一人公司"社区。</p><p style="margin-left:0;">今年10月，南京首家鸿蒙主题OPC社区"鸿蒙星河"在中国（南京）软件谷启动，已汇聚300多名预备开发者，落地30多款鸿蒙应用，累计下载420多万次。</p><p style="margin-left:0;">一人公司，是AI时代最真实的生产单元。它需要的不是会写页面的人，是能一个人把设备、系统、应用串起来的人。</p><p style="margin-left:0;">而这类人，恰恰在"双开源"的路线上最稀缺。</p><p style="margin-left:0;"><a href="https://m.hqchip.com/app/1378" target="_blank"><u>ARM</u></a>加开源鸿蒙这条链路上，几乎每一件事都有人做过：教材、教程、案例、标准答案。<a href="https://bbs.elecfans.com/zhuti_riscvmcu_1.html" target="_blank"><u>RISC-V</u></a>加开源鸿蒙这条链路上，很多事第一次做的人，可能就是个大三学生。</p><p style="margin-left:0;">单开源是照着别人的规则做题，双开源才有机会参与出题。1000亿的产业规模可以靠政策和订单堆出来，但规则由谁写，取决于谁先在那条空白的链路上留下第一批提交记录。</p><p style="margin-left:0;">12月2日，华为在东莞开了一场表彰大会：61987名员工、9356名研发OD人员获得"鸿蒙生态集体大功连"嘉奖，合计七万多人。同一天公布的数字是：<a href="https://m.elecfans.com/v/tag/228/" target="_blank"><u>HarmonyOS</u></a> 5、6、7终端突破1.03亿台，鸿蒙生态<a href="https://www.elecfans.com/soft/data/55-88/" target="_blank"><u>物联网</u></a>设备规模突破14.8亿台，注册开发者超过1200万，可获取的应用和元服务超过46万。</p><p style="margin-left:0;">七万多人，做成了前半场：让这个系统有人用。</p><p style="margin-left:0;">后半场是让这个系统有人改。而整个社区能改它的人，是1.4万。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>七、给三种人的三句话</strong></p><p style="margin-left:0;">如果你是学生：别等学校把课改好。找一块开发板，把系统烧进去，把驱动点亮，把一次改动提交到主线。一份被合并的提交记录，比十张证书硬。</p><p style="margin-left:0;">如果你是老师或者院长：把一门应用课改成系统课，比新开五门应用课有用。微教材和样板课2027年落地，谁先把自己的课改到位，谁就是那批样板。</p><p style="margin-left:0;">如果你是转行者：场景清单已经列到地铁闸机、病房屏幕、老门东的闸机口。这些场景背后全是适配和联调的活，这类活不看学历，看你有没有真的坐在板子前面熬过。</p><p style="margin-left:0;">南京这份文件最狠的地方，不是1000亿这个数，而是把"场景"和"企业"写成了可考核的数字。</p><p style="margin-left:0;">数字会倒逼订单，订单会倒逼岗位，岗位会倒逼课堂。</p><p style="margin-left:0;">一座城市能给的，是场景和钱。一间教室能给的，是三年后谁来做这些场景。</p><p style="margin-left:0;">你所在学校的鸿蒙课，现在讲到第几层了？是讲页面，还是已经能带着学生摸到板子？</p><p style="margin-left:0;">评论区聊聊。觉得这篇有用，点个赞和在看，转给你们院长。</p><p style="margin-left:0;"/>]]></description></item><item>    <title><![CDATA[挖料性价比8位MCU：STM8S005C6/K6 实测级参数梳理，省得你翻100页datasheet]]></title>    <link>https://www.elecfans.com/d/9002656.html</link>    <guid>https://www.elecfans.com/d/9002656.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002656" value="http://file.elecfans.com/web2/M00/71/91/pYYBAGNOpEOAOlXAAB49pJpwn6U606.pdf"/><h1>挖料性价比8位<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>：<a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM8</u></a>S005C6/K6 实测级参数梳理，省得你翻100页datasheet</h1>
+<p>最近给公司做小家电控制板的降本方案，之前一直用的STM8S105最近拿货价涨了快2块，翻ST官网找替代的时候发现同系列价值线的STM8S005C6/K6，外设配置几乎没砍，价格直接打了7折，啃完100页 datasheet 又跑了一周的测试，把核心参数和踩坑点整理出来，给有需要的同行省点时间。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002656" target="_blank">STM8S005K6T6C.pdf</a></p>
+<hr/>
+<h2>一、核心参数速览：和S105的差异到底在哪？</h2>
+<table>
+<thead>
+<tr>
+<th>先给大家吃定心丸：STM8S005就是S105的价值线版本，核心配置几乎完全一致，少的是一些几乎用不到的高级加密功能，对于90%的消费级、工业级控制场景完全够用：</th>
+<th>核心参数</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>内核</td>
+<td>16MHz STM8哈佛架构核心，3级流水线，实测跑16M的时候运算速度比同频51快2倍以上</td>
+</tr>
+<tr>
+<td>存储</td>
+<td>32KB Flash（20年数据保持）、128B 真实EEP<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>（10万次擦写寿命，做参数存储不用<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>Flash）、2KB <a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a></td>
+</tr>
+<tr>
+<td>供电</td>
+<td>2.95V~5.5V宽压，兼容3.3V和5V系统，不用额外电平转换</td>
+</tr>
+<tr>
+<td>封装</td>
+<td>两个选项：LQFP48（7x7mm，38个IO）、LQFP32（7x7mm，25个IO），板载空间够的话优先选48脚，多出来的IO做备用调试也方便</td>
+</tr>
+</tbody>
+</table>
+<p>我自己测了下，之前S105上跑的<a href="https://www.elecfans.com/tags/bldc/" target="_blank"><u>BLDC</u></a>驱动代码，直接复制到005上不用改一行，编译完大小几乎没差，运行稳定性也没区别，降本直接成功。</p>
+<hr/>
+<h2>二、设计必看核心模块：踩过的坑给你们标红了</h2>
+<h3>1. 存储模块：Bootlo<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>er开发注意UBC保护</h3>
+<p>Flash的双重保护机制对于量产产品很友好，但做Bootloader的时候很容易踩坑：</p>
+<ul>
+<li>第一层MASS保护：默认开，写Flash/EEPROM要先输密钥，避免程序跑飞刷掉固件</li>
+<li>第二层UBC用户启动区保护：可以配置最多32KB的区域为只读，我一般把Bootloader放在这个区，就算应用层固件刷挂了也能进Bootloader升级
+<blockquote>
+<p>⚠️ 踩坑提醒：UBC区设了之后，IAP模式下是擦不掉的，要改只能通过SWIM<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>烧选项字节，开发阶段别乱设，不然容易锁片。</p>
+</blockquote></li>
+</ul>
+<h3>2. <a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>模块：省成本可以不用外部晶振</h3>
+<p>四个时钟源可选，大部分场景用内部16M RC完全够：</p>
+<ul>
+<li>内部16M HSI：出厂校准±5%精度，自己通过寄存器trim之后可以做到±1%，我测过9600波特率<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a><a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>跑72小时没有出错，115200波特率的话要么trim HSI，要么加个8M外部晶振更稳</li>
+<li>128K LSI：给独立<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>和自动唤醒用，就算主时钟挂了看门狗也能正常工作</li>
+<li>时钟安全系统CSS：外部晶振停振会自动切内部HSI，不会直接死机，做工业现场设备必开这个功能。</li>
+</ul>
+<h3>3. <a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>+外设：做小功率<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>驱动直接省<a href="https://m.hqchip.com/app/1787" target="_blank"><u>驱动芯片</u></a></h3>
+<table>
+<thead>
+<tr>
+<th>最香的就是<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>TI</u></a>M1高级定时器，带4路捕获比较、3路互补输出、死区时间可调，我做100W以内的BLDC筋膜枪、小水泵驱动，直接用TIM1出PWM，不用额外加逻辑芯片，BOM直接省2块钱：</th>
+<th>外设</th>
+<th>参数</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TIM1</td>
+<td>16位高级定时器，互补输出+死区控制</td>
+<td>电机驱动、半桥/全桥开关<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a></td>
+</tr>
+<tr>
+<td>TIM2/TIM3/TIM4</td>
+<td>通用+基础定时器</td>
+<td>普通PWM输出、计时、按键扫描</td>
+</tr>
+<tr>
+<td>UART</td>
+<td>支持LIN2.1、SmartCard、IrDA</td>
+<td>串口通信、汽车/LIN总线节点</td>
+</tr>
+<tr>
+<td>SPI</td>
+<td>最高8Mbps</td>
+<td>接屏幕、SPI Flash、<a href="https://m.elecfans.com/v/tag/105/" target="_blank"><u>射频</u></a>模块</td>
+</tr>
+<tr>
+<td><a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a></td>
+<td>最高400Kbps</td>
+<td>接<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>、EEPROM</td>
+</tr>
+<tr>
+<td>10位<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a></td>
+<td>最多10路通道，误差±1LSB</td>
+<td>电压<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>采集、NTC测温、按键AD采样</td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2>三、低功耗参数实测：做电池供电的必看</h2>
+<table>
+<thead>
+<tr>
+<th>我测低功耗是直接焊了纽扣电池在板上，关了所有没用的外设，和datasheet给的参数差别很小，给大家做参考：</th>
+<th>低功耗模式</th>
+<th>3.3V下典型电流</th>
+<th>唤醒时间</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>运行模式（16M，Flash执行）</td>
+<td>7mA</td>
+<td>-</td>
+<td>正常工作</td>
+</tr>
+<tr>
+<td>等待模式（<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>停，外设运行）</td>
+<td>1.5mA</td>
+<td>&lt;1us</td>
+<td>短时间待机，需要外设采集数据</td>
+</tr>
+<tr>
+<td><a href="https://www.hqchip.com/app/1703" target="_blank"><u>Ac</u></a>tive Halt（调节器开）</td>
+<td>66uA</td>
+<td>1~2us</td>
+<td>需要快速唤醒的低功耗场景</td>
+</tr>
+<tr>
+<td>Active Halt（调节器关）</td>
+<td>10uA</td>
+<td>48~50us</td>
+<td>唤醒延迟要求不高的电池设备</td>
+</tr>
+<tr>
+<td>Halt（Flash掉电）</td>
+<td>4.5uA</td>
+<td>52~54us</td>
+<td>长待机场景，比如温湿度节点，纽扣电池能跑1年以上</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>小技巧：低功耗模式下把没用的IO都设为模拟输入，能再省个0.5~1uA的电流。</p>
+</blockquote>
+<hr/>
+<h2>四、IO&amp;极限参数：画<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>前必核对</h2>
+<ol>
+<li><strong>IO驱动能力</strong>：有16个高灌电流IO，单脚最大灌20mA，直接驱动<a href="https://www.hqchip.com/app/1721" target="_blank"><u>LED</u></a>、小型继电器线圈不用加三极管，我做8路<a href="https://www.hqchip.com/app/1636" target="_blank"><u>LED指示灯</u></a>的项目，直接用IO驱动，省了8个限流三极管的成本。</li>
+<li><strong>ADC精度</strong>：输入阻抗小于10KΩ的时候，3.3V下最大误差2.5LSB，加个1K<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>+100nF<a href="https://www.elecfans.com/tags/电容滤波/" target="_blank"><u>电容滤波</u></a>之后，误差可以控制在1LSB以内，做普通测温、电压采集完全够用。</li>
+<li><strong><a href="https://www.elecfans.com/tags/emc/" target="_blank"><u>EMC</u></a>参数</strong>：HBM <a href="https://m.hqchip.com/app/1587" target="_blank"><u>ESD</u></a> 2KV，EFT抗扰4A级，普通消费级应用按ST官方AN2860指导布板，不用加额外ESD器件就能过CE/FCC认证，我之前做的加湿器控制板，直接过了EN55032的辐射测试。</li>
+<li><strong>复位电路</strong>：N<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>T引脚内部已经有55K上拉，外部加个10nF去耦电容就行，不用额外加上拉电阻，省BOM。</li>
+</ol>
+<hr/>
+<h2>五、开发&amp;选型碎碎念</h2>
+<ul>
+<li>开发工具：用STVD或者IAR都行，STM8的资料和例程网上一搜一大把，调试用SWIM接口，就一根线，比JTAG方便太多，成本也低。</li>
+<li><a href="https://www.elecfans.com/v/tag/1315/" target="_blank"><u>编程</u></a>：官方有免费的STVP烧写工具，量产的话也有很多第三方脱机烧录器支持，成本不高。</li>
+<li>选型建议：普通消费级场景选后缀6的版本就行，-40~85℃工作温度完全够，现在拿货价1.8~2.5块，比很多国产8位MCU还便宜，ST的供货也稳，不会动不动断货。</li>
+</ul>
+<hr/>
+<p>最近用这个MCU做了个低成本的空气炸锅控制板，成本比之前的方案降了5块多，性能完全没差。你们用STM8S005做过什么有意思的项目？有没有踩过什么奇葩坑？评论区聊聊~</p>]]></description></item><item>    <title><![CDATA[【实战分享】低功耗MEMS加速度计天花板ADXL362：用了3年我总结的踩坑指南+配置模板]]></title>    <link>https://www.elecfans.com/d/9002657.html</link>    <guid>https://www.elecfans.com/d/9002657.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002657" value="https://file1.elecfans.com/web2/M00/A8/43/wKgZomUVMROAKEYzABpeQ7IycGI750.pdf"/><h1>【实战分享】低功耗<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>加速度计天花板<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL362：用了3年我总结的踩坑指南+配置模板</h1>
+<p>做低功耗<a href="https://www.elecfans.com/tags/iot/" target="_blank"><u>IoT</u></a>、可穿戴设备的<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>应该都懂这种痛：要设备续航撑1年以上，又要24小时监测运动触发唤醒，普通加速度计要么工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>大到扛不住，要么低功耗模式玩文字游戏——靠占空比开关<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>降功耗，高频运动直接混叠，识别准确率烂得没法用。
+前几年做智能门锁项目试了十多款加速度计，最后ADXL362直接解决了我所有痛点，这几年在无线温振传感器、老人防丢器项目上反复用，踩了一堆坑，今天整理成干货给大家参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002657" target="_blank">ADXL362.pdf</a></p>
+<hr/>
+<h2>一、为什么ADXL362是低功耗场景首选？真没吹</h2>
+<p>我用过的同价位加速度计里，ADXL362的参数是真没有水分，核心优势三个：</p>
+<h3>1. 低功耗是真的，没有偷工减料</h3>
+<p>先给大家算笔账：</p>
+<ul>
+<li>100Hz输出数据率（ODR）全带宽采样，工作电流才<strong>1.8μA</strong></li>
+<li>运动唤醒模式仅<strong>270nA</strong>，比多数<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的待机电流还低</li>
+<li>待机电流低到<strong>10nA</strong>，基本等于不耗电
+最良心的是它没有靠欠采样降功耗：别家低功耗加速度计为了省电流，几秒钟才采一次样，中间把传感器关了，高频的撞击、快速运动直接混叠成噪声，做跌倒检测、振动监测根本没法用。ADXL362是全带宽连续采样，所有数据率下都不会出现混叠，运动识别准确率高了不止一个档次。</li>
+</ul>
+<h3>2. 自带一堆功能帮你省系统功耗</h3>
+<p><a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>真的懂低功耗场景的痛点，把能省MCU算力的功能全做进去了：</p>
+<ul>
+<li>可调阈值的运动/静止检测，支持参考模式（自动扣除重力加速度影响，不会因为倾斜误触发），检测到事件才唤醒MCU，不用MCU轮询读数据</li>
+<li>512样点FIFO缓存，可以存十几秒的加速度数据，MCU不用频繁醒，存满了一次读就行，功耗直接降一个数量级</li>
+<li>支持直接输出唤醒<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>控制后端<a href="https://m.hqchip.com/app/1708" target="_blank"><u>电源开关</u></a>，完全不用MCU干预，做运动触发的<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>开关，配置完就不用管了，静态功耗几乎可以忽略</li>
+<li>内置<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>，不用额外加测温芯片，还能用来校准加速度的温漂。</li>
+</ul>
+<h3>3. 性能够用，覆盖绝大多数场景</h3>
+<p>12位分辨率，±2/4/8g量程可选，±2g档精度1mg/LSB，最低噪声可以到175μg/√Hz，不管是做简单的运动唤醒，还是做<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>的振动监测、跌倒检测都够用。供电范围1.6V~3.5V，直接接纽扣电池、1.8V系统都不用转电平。</p>
+<hr/>
+<h2>二、这些坑我都替你们踩过了，别再犯</h2>
+<p>调这个芯片我踩过不少莫名其妙的坑，都是不注意datasheet小字导致的，列出来给大家避坑：</p>
+<h3>1. 电源设计是重灾区</h3>
+<ul>
+<li>上电必须把电源完全放电到100mV以下，不然芯片可能起不来。如果你的电源没法自动放电，要么加个小MOS做放电电路，要么选带放电功能的<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>（比如ADP160），不然批量生产会出现概率性不工作的问题，查都查不到。</li>
+<li>电源旁路<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>必须紧挨着引脚放：VS和VDDIO各接一个0.1μF陶瓷电容，最好VS和VDDIO分开供电，减少数字SPI的噪声串到<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>端，不然测出来的加速度噪声会大很多。</li>
+</ul>
+<h3>2. <a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置的坑</h3>
+<ul>
+<li><strong>所有寄存器配置（除了POWER_CTL）必须先把芯片切到Standby模式再改！</strong> 我之前调了2小时，怎么改配置都不生效，翻datasheet小字才看到这个要求，浪费了一下午时间。</li>
+<li>软复位写0x52到SOFT_RESET寄存器之后，必须等至少0.5ms再操作其他寄存器，不然配置会失效。</li>
+<li>读芯片ID确认<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>正常再往下调：SPI读0x00寄存器是0xAD，0x01是0x1D，0x02是0xF2，三个值都对才是通信正常，不然先查SPI模式对不对（ADXL362用CPOL=0、CPHA=0的SPI模式，最高8MHz）。</li>
+</ul>
+<h3>3. 功能使用的坑</h3>
+<ul>
+<li>唤醒模式下活动时间寄存器不生效，只有单样本检测，要过滤误触发的话，唤醒后多采几次数据判断再触发后续操作。</li>
+<li>FIFO读必须读偶数个字节，每个样点是2字节，读奇数个字节会导致后面的数据错位。</li>
+<li>做自由落体检测直接用绝对模式的非活动检测就行，不用自己写<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>，阈值设300~600mg，时间设100~350ms，亲测准确率很高。</li>
+</ul>
+<hr/>
+<h2>三、拿来就能用的配置模板，复制过去直接用</h2>
+<p>整理了几个我常用的配置，都是实际项目验证过的，不用自己再算寄存器：</p>
+<h3>1. 自主运动唤醒开关（完全不用MCU参与）</h3>
+<p>适合做智能门锁、照明的 mo<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>on 触发，检测到动就开后端电源，静止5秒就关：</p>
+<pre><code class="language-c">// 配置步骤，默认±2g量程
+SPI_Wri<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>Reg(0x20, 0xFA); // 活动阈值250mg
+SPI_WriteReg(0x21, 0x00);
+SPI_WriteReg(0x23, 0x96); // 静止阈值150mg
+SPI_WriteReg(0x24, 0x00);
+SPI_WriteReg(0x25, 0x1E); // 静止时间30个样本，约5秒
+SPI_WriteReg(0x27, 0x3F); // 开循环模式，参考模式活动/静止检测
+SPI_WriteReg(0x2B, 0x40); // AWAKE信号映射到INT2引脚，直接接电源开关使能脚
+SPI_WriteReg(0x2D, 0x0A); // 进入唤醒模式，开始工作</code></pre>
+<p>这个配置我用在智能门锁上，CR2032电池撑了2年半还有电。</p>
+<h3>2. 自由落体检测（适合防丢器、硬盘防护）</h3>
+<pre><code class="language-c">// 配置±8g量程，100Hz ODR
+SPI_WriteReg(0x23, 0x96); // 自由落体阈值600mg
+SPI_WriteReg(0x24, 0x00);
+SPI_WriteReg(0x25, 0x03); // 自由落体时间30ms
+SPI_WriteReg(0x27, 0x04); // 开绝对模式非活动检测
+SPI_WriteReg(0x2A, 0x20); // 非活动中断映射到INT1，接MCU外部中断
+SPI_WriteReg(0x2C, 0x83); // ±8g量程，100Hz ODR
+SPI_WriteReg(0x2D, 0x02); // 进入测量模式</code></pre>
+<h3>3. 低功耗振动监测（FIFO存满唤醒MCU）</h3>
+<p>适合无线温振传感器，减少MCU唤醒次数：</p>
+<pre><code class="language-c">SPI_WriteReg(0x28, 0x02); // FIFO流模式，不存温度
+SPI_WriteReg(0x29, 0xC8); // FIFO水mark设200个样本，存满才唤醒
+SPI_WriteReg(0x2A, 0x04); // FIFO水mark中断映射到INT1
+SPI_WriteReg(0x2C, 0x13); // ±2g量程，100Hz ODR
+SPI_WriteReg(0x2D, 0x02); // 进入测量模式</code></pre>
+<p>这个配置我用在无线振动传感器上，平均工作电流1.2μA，CR2032电池用了3年还有电。</p>
+<hr/>
+<h2>四、Layout和焊接注意事项</h2>
+<ol>
+<li>芯片要放在<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>靠近固定螺丝的位置，别放在悬空的板边，不然PCB振动会引入额外的噪声，测出来的数据飘得厉害。</li>
+<li>LGA封装建议用钢网焊接，手工焊容易虚焊，峰值温度别超过260℃，时间控制在40秒以内，不然温漂会变大。</li>
+<li>地要和主地直接连，不要走细走线，减少地噪声。</li>
+</ol>
+<hr/>
+<h2>最后说两句</h2>
+<p>ADXL362唯一的缺点就是比普通加速度计贵个几块钱，但如果你的场景对功耗要求高，要续航1年以上，这几块钱绝对花得值——省下来的电池成本、系统功耗优化的时间，早把差价赚回来了。
+ADI也有便宜的评估板，EVAL-ADXL362Z breakout板才几十块钱，买回来插MCU就能测，不用自己先画板验证，省时间。
+大家用ADXL362还踩过什么坑？欢迎评论区聊聊！</p>]]></description></item><item>    <title><![CDATA[实测分享：ADXL375高量程加速度计，我踩过的那些坑和实用技巧]]></title>    <link>https://www.elecfans.com/d/9002658.html</link>    <guid>https://www.elecfans.com/d/9002658.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002658" value="https://file1.elecfans.com/web2/M00/5B/1E/pYYBAGLrv2yAZkNTAAe1ujAsz8I676.pdf"/><h1>实测分享：<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL375高量程加速度计，我踩过的那些坑和实用技巧</h1>
+<p>最近在做工业设备冲击预警和智能头盔碰撞检测的项目，之前试了好几个±100g的加速度计，要么抗冲击能力差摔两次就飘了，要么功耗太高电池撑不住，翻<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>选型手册挖到了这款±200g的ADXL375，前后捣鼓了两个多月，踩了不少坑，整理点实用经验给大家参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002658" target="_blank">ADXL375.pdf</a></p>
+<hr/>
+<h2>先唠唠这个片子为啥值得用</h2>
+<p>别嫌我啰嗦，先讲几个真的用到才知道有多香的核心特性：</p>
+<ol>
+<li><strong>耐造是真的耐造</strong>：标称量程±200g，还能扛10000g的瞬时冲击，我做跌落测试的时候测试板从1.5米掉水泥地上，主控都摔脱焊了，ADXL375读出来的零偏还是正常的，完全不用怕过载烧坏。</li>
+<li><strong>功耗低到离谱</strong>：测量模式最低35μA，待机只有0.1μA，我用100mAh的纽扣电池供电，设成10Hz采样率+自动休眠，算下来能撑快一年，完全是低功耗场景的福音。</li>
+<li><strong>自带FIFO省资源</strong>：32级的硬件FIFO，不用<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>一直轮询读数据，存够了再一次性读出来，我用下来主MCU的休眠时间直接多了70%，整体功耗砍了一半都不止。</li>
+</ol>
+<hr/>
+<h2>硬件设计必踩的坑，我都帮你踩过了</h2>
+<h3>1. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>别省<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a></h3>
+<p>别光看Datasheet写的典型电路就只放0.1μF的陶瓷电容，我一开始图省事，VS脚只放了0.1μF，800Hz采样的时候噪声飘到20多mg，后来按推荐加了10μF<a href="https://m.hqchip.com/app/395" target="_blank"><u>钽电容</u></a>并联0.1μF陶瓷，噪声直接降到了标称的5mg/√Hz。
+如果是双电源设计，<strong>一定要保证VS≥VDDIO</strong>，不然上电的时候会出现总线冲突，有概率MCU读不到设备ID（正常ID是0xE5，<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>正常的第一标志）。</p>
+<h3>2. 焊接和布局要注意</h3>
+<ul>
+<li>这个片子是3<em>5</em>1mm的14脚LGA，无铅焊接峰值温度别超过260°C，高温停留时间控制在40s以内，我第一次焊的时候炉温设高了，3片里有1片零偏直接飘了2g，后来严格按Datasheet的焊接曲线走就没出过问题。</li>
+<li>布局的时候<strong>千万别把片子放在<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>悬空的位置</strong>，一定要靠近PCB的固定安装孔，我一开始放在板边，手轻轻按一下PCB都能读出20g的输出，全是PCB振动的干扰，移到靠近螺丝孔的位置之后就正常了。</li>
+</ul>
+<h3>3. <a href="https://www.elecfans.com/v/tag/13179/" target="_blank"><u>通信接口</u></a>选不对直接丢数据</h3>
+<ul>
+<li>要用到1600/3200Hz高采样率的话，直接选SPI，<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>最快400kHz最多只能跑800Hz的输出速率，再高就会丢样本。</li>
+<li>如果是SPI总线上挂了多个设备，<strong>一定要在<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>A引脚加个或门</strong>，CS拉高的时候把SDA钳位到高电平，不然其他设备的SPI通信会被ADXL375误认为是I2C的启动<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，直接把总线拉乱，这个坑我整整排查了3天！</li>
+</ul>
+<hr/>
+<h2>固件开发的实用技巧，比看Datasheet管用</h2>
+<h3>1. 基础配置流程避坑</h3>
+<p>上电默认是待机模式，要先配置好<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>（采样率、量程、中断映射这些），再把POWER_CTL寄存器的D3位（Measure位）设为1才会开始采样。
+不是特别缺电的话别开低功耗模式，我测过开了之后噪声会从5mg升到12mg左右，对精度有要求的直接用普通模式就行。</p>
+<h3>2. FIFO这么用才高效</h3>
+<p>我现在用的是Stream模式，设成存满24个样本触发水线中断，一次bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t读6*24个字节，直接省了80%的MCU交互开销。注意读的时候一定要burst读完整的6个字节（X、Y、Z各2字节），单字节读会导致FIFO里的样本丢数。</p>
+<h3>3. 零偏校准一定要做</h3>
+<p>焊完之后一定要做一次单点校准，我一般是这么操作的：</p>
+<ol>
+<li>把板子水平放在无振动的台面上，Z轴朝上</li>
+<li>连续读100次XYZ的采样值取平均，得到X0、Y0、Z0</li>
+<li>把偏移值写到OFSX/OFSY/OFSZ寄存器（寄存器比例是0.196g/LSB），校准完零偏能控制在±100mg以内，精度直接上一个台阶。
+注意寄存器的值掉电会丢，建议把校准值存在MCU的Flash里，上电自动加载。</li>
+</ol>
+<h3>4. 冲击检测参数调试技巧</h3>
+<p>我做的单冲击检测，阈值设的是50g（THRESH_SHOCK寄存器写0x32，比例是780mg/LSB），冲击最大时长设的是10ms（DUR寄存器写0x10，比例是625μs/LSB），实测准确率很高，基本不会误触发。如果要做双击检测，记得Latent和Window寄存器不要设太小，不然会把冲击回弹当成第二次冲击。</p>
+<hr/>
+<h2>最后碎碎念</h2>
+<p>这款ADXL375我用下来真的是高量程加速度计里面性价比很高的选择，比同参数的进口器件便宜近一半，稳定性还强，现在两个项目都跑了快两个月，没出过任何问题。
+大家有没有用过这款片子？或者有其他高量程<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>的使用经验？欢迎评论区一起交流踩坑经历~</p>]]></description></item><item>    <title><![CDATA[工业级PROFIBUS神器：TI AM1810硬件设计实战指南（踩坑经验附）]]></title>    <link>https://www.elecfans.com/d/9002659.html</link>    <guid>https://www.elecfans.com/d/9002659.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002659" value="https://file.elecfans.com/web2/M00/21/EF/pYYBAGGl09KAO02SAB0WGXsqPC4980.pdf"/><h1>工业级PROFIBUS神器：<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>TI</u></a> AM1810硬件设计实战指南（踩坑经验附）</h1>
+<blockquote>
+<p>最近帮公司做PROFIBUS工业采集网关，深度用了三个月AM1810，把核心参数、设计要点、踩过的坑全整理了，省得大家啃几百页datasheet熬大夜，都是实测有效的干货。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002659" target="_blank">AM1810BZWTA3.pdf</a></p>
+</blockquote>
+<hr/>
+<h2>一、核心定位：专为工业场景打造的<a href="https://www.hqchip.com/app/1378" target="_blank"><u>ARM</u></a>9</h2>
+<p>首先说为啥选这款片子：工业场景做PROFIBUS从站/网关，之前的方案都是ARM+外挂PROFIBUS协议芯片，BOM贵不说，兼容性、实时性经常出问题。AM1810最核心的优势就是<strong>片内集成了支持PROFIBUS的PRU实时核</strong>，不用外挂协议芯片，TI官方提供过<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a><a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>的协议栈，省了至少半年的协议调试+认证时间，BOM成本直接降20%，谁用谁香。</p>
+<p>定位就是工业级低功耗ARM9，温宽-40~105℃，适合做PROFIBUS设备、小型HMI、工业数据采集器、楼宇<a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>这类产品。</p>
+<hr/>
+<h2>二、核心参数速览（挑有用的讲）</h2>
+<table>
+<thead>
+<tr>
+<th>没用的参数直接砍掉，就说硬件<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>最关心的：</th>
+<th>参数项</th>
+<th>规格</th>
+<th>备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a></td>
+<td>375MHz ARM926EJ-S</td>
+<td>支持Thumb指令、Jazelle <a href="https://m.elecfans.com/v/tag/852/" target="_blank"><u>Java</u></a>加速，跑<a href="https://www.elecfans.com/tags/RTOS/" target="_blank"><u>RTOS</u></a>、轻量<a href="https://www.elecfans.com/v/tag/538/" target="_blank"><u>Linux</u></a>都够用</td>
+</tr>
+<tr>
+<td>片内存储</td>
+<td>16KB IC<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</u></a>he + 16KB <a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>ache + 8KB向量表<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a> + 64KB <a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a> + 128KB SRAM</td>
+<td>跑小型实时系统完全不用外扩SRAM，省<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>空间</td>
+</tr>
+<tr>
+<td>EDMA3</td>
+<td>2个通道控制器 + 3个传输控制器 + 64个独立通道 + 16个Q<a href="https://www.elecfans.com/tags/dma/" target="_blank"><u>DMA</u></a></td>
+<td>多外设并发传输不丢数，比如同时跑<a href="https://www.hqchip.com/app/1720" target="_blank"><u>以太网</u></a>、485、<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>采集也不会卡</td>
+</tr>
+<tr>
+<td>封装</td>
+<td>361球PBGA 0.8mm间距</td>
+<td>16x16mm，做小体积设备完全没问题</td>
+</tr>
+<tr>
+<td>功耗</td>
+<td>核心1.2V，典型运行功耗&lt;150mW</td>
+<td>不用散热片，密封外壳里也不会过热</td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2>三、重点外设<a href="https://www.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>（工业场景刚需）</h2>
+<h3>3.1 原生PROFIBUS支持：PRUSS子系统（最大卖点）</h3>
+<p>这部分是AM1810的核心竞争力，单独拉出来说：</p>
+<ul>
+<li>两个独立32位PRU实时核，每个配4KB指令RAM、512B数据RAM，硬实时跑PROFIBUS协议，最小响应延迟11个bit位，最高支持12Mbaud速率。</li>
+<li>TI官方直接提供<strong>过PI认证的PROFIBUS协议栈</strong>，不用自己手写协议，不用花钱过认证，省的钱都能给项目加奖金了。</li>
+<li>✅ 实战提醒：PRU程序一定要存在片内SRAM里，别放外扩Flash，不然实时性不够，高波特率下容易丢包，亲测有效。</li>
+</ul>
+<h3>3.2 存储器<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a></h3>
+<p>两个外部存储口，工业场景常用的都支持：</p>
+<ol>
+<li><strong>EMIFA接口</strong>：支持8/16位NOR、NAND、16位<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>RAM，最大128MB地址空间。接NAND的话可以开硬件1bit/4bit ECC，不用软件算ECC，省CPU资源。
+<ul>
+<li>❌ 踩坑记录：前期忘开硬件ECC，批量试产的时候千分之三的概率读NAND出错，查了两周才找到问题。</li>
+</ul></li>
+<li><strong><a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>2/mDDR接口</strong>：16位宽，最大支持256MB DDR2/mDDR。工业场景推荐选工业级DDR2，温宽够，抗干扰比mDDR好。</li>
+</ol>
+<h3>3.3 常用工业外设要点</h3>
+<p>都是平时做项目用</p>]]></description></item><item>    <title><![CDATA[佑驾创新小竹无人车加速规模化落地]]></title>    <link>https://www.elecfans.com/d/9002662.html</link>    <guid>https://www.elecfans.com/d/9002662.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+	12月2日，佑驾创新（2431.HK）亮相第20届中国（深圳）国际物流与供应链博览会，并成功举办小竹无人车产业生态战略合作签约仪式。期间，小竹无人车联动行业龙头、地方政府、运营伙伴多方资源，与海王集团、上海新长宁集团、富晟生态科技、链四方智行科技达成深度合作，以“技术+场景+运营”的生态共建模式，为区域智慧物流发展注入新动能。</p>
+<p style="text-indent:2em;">
+	双车亮相，真无图展现硬实力</p>
+<p style="text-indent:2em;">
+	本次物博会，佑驾创新携小竹T5 Pro（标准车型）、小竹T5 Pro（冷藏车型）亮相现场，凭借真无图技术优势与多场景产品布局，成为展区关注焦点，吸引众多参会者驻足交流、洽谈合作。</p>
+<p style="text-indent:2em;">
+	小竹T5 Pro搭载端到端无图L4<a href="https://www.elecfans.com/tags/自动驾驶/" target="_blank"><u>自动驾驶</u></a>系统，彻底摆脱高精地图依赖，部署周期压缩至小时级，并具备极强的场景泛化能力，可灵活适配城乡道路、产业园区等多元场景，支持多点高频配送与夜间错峰转运，有效提升车辆周转效率，缓解末端配送对人力与固定班次的高度依赖。搭配小竹数字化运营平台，可实现车辆与订单状态实时监控，构建可管控、可追溯的运营闭环。目前，该车型已实现批量交付，并在国内多个城市常态化运营，切实帮助合作客户提质降本，惠及生鲜、粮油、医药、汽配等多个行业。</p>
+<p style="text-indent:2em;">
+	小竹T5 Pro（冷藏车型）面向冷链末端城配需求打造，产品配备独立温控厢体与紫外线消毒灯，可实现F类精准控温，有效降低货损风险。产品支持全天候、多网点串联配送，直击传统冷链人工成本高、小额高频配送难等痛点，可广泛用于蔬果、医药等场景，让美味“鲜”行一步，为健康保驾护航。</p>
+<p style="text-indent:2em;">
+	集中签约，构建全场景布局</p>
+<p style="text-indent:2em;">
+	活动仪式上，佑驾创新副总裁郭龙分享了小竹无人车在跨过量产关键节点后的业务定位与合作规划。小竹无人车致力于成为规模最大的无图无人车厂商，将以无图量产能力为底座，做兼具规模优势与长期服务能力的无人物流服务商。</p>
+<p style="text-indent:2em;">
+	无人车的规模化发展，需要客户的长期信赖，小竹将聚焦产品与交付，完善全生命周期的体系化服务，携手更多伙伴深度共创，将无人运力嵌入企业的日常业务流程，以每一次可追溯的交付、经得住检验的履约，持续积累客户信任与行业口碑。</p>
+<p style="text-indent:2em;">
+	本次活动，小竹无人车围绕民生服务、智造运输、区域运营三大领域，与各细分赛道代表签署战略合作协议，形成多场景、跨区域的立体化布局。</p>
+<p style="text-indent:2em;">
+	在智慧医药领域，小竹无人车与海王集团、链四方智行科技达成合作。海王集团从深圳起步，拥有覆盖多地的医药供应链资源及连锁网络。在推进医药供应链数字化建设的同时，海王也着眼于为消费者提供长期的健康管理服务。完善仓配和门店补货，是连接供给与消费者健康服务的重要一环。</p>
+<p style="text-indent:2em;">
+	小竹将与海王集团、链四方智行科技以深圳为起点，探索无人运力与 <a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a> 在医药供应链中的应用。合作将从仓间转运、仓到店补货等代表性业务出发，研究如何将运力调度、配送交接和异常追溯融入既有流程。依托海王的连锁网络，小竹将验证适用于不同网点的产品配置、服务标准和运营方式，为从华南拓展至更多区域、服务全国医药流通市场积累经验。</p>
+<p style="text-indent:2em;">
+	区域布局上，小竹与上海新长宁集团推进华东运营展示<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>落户长宁，依托虹桥国际开放枢纽的区位优势、产业资源与属地支持，逐步形成集展示体验、运营调度和技术服务于一体的区域运营服务能力。</p>
+<p style="text-indent:2em;">
+	中心将立足上海，以真实物流需求验证无人车智慧物流模式，为成熟做法向长三角复制打下基础。围绕项目落地，各方将结合空间载体、企业服务和政策适配等需求加强协同，探索在合规框架下开展应用验证和示范运营，并推动上下游生态伙伴参与样板建设。中心落户后的重点，是把场景验证、服务保障和经验推广衔接起来，为华东客户提供持续的本地服务。</p>
+<p style="text-indent:2em;">
+	在工业物流领域，小竹无人车宣布东北三省运营服务中心正式落地，并与富晟生态科技、链四方智行科技达成战略合作。富晟生态科技植根长春汽车产业，具备汽车零部件研发、制造和工程能力，业务场景覆盖生产配套、仓储配送和售后备件服务。</p>
+<p style="text-indent:2em;">
+	小竹将与富晟生态科技、链四方智行科技围绕汽车零部件物流全链条开展探索，并结合富晟的产业和工程能力，研究车型适配、定制化改造及配套产品开发。依托已落地的东北三省运营服务中心，小竹将逐步建立本地交付和长期服务能力，以长春为起点服务东北汽车产业，并为成熟方案向更多地区的汽车产业供应链推广积累经验。</p>
+<p style="text-indent:2em;">
+	聚力同行，迈向无人车规模化新征程</p>
+<p style="text-indent:2em;">
+	当前，无人物流的市场需求与想象空间持续释放，应用场景从快递向泛城配拓展。行业也从早期技术验证，步入规模化落地与生态共建的新阶段。依托真无图技术优势，小竹无人车已实现生鲜农食、医药冷链、汽配转运等多行业、跨区域项目的快速落地，驱动业务高速发展。</p>
+<p style="text-indent:2em;">
+	无人车作为新质生产力代表，其价值不止于替代人力、降低成本，更在于重塑末端物流的履约模式，带动上下游产业链协同升级，创造新的增长点与就业形态。本次集中签约，是小竹深化生态布局的关键一步，深度链接场景方、运营方、当地政府，让无人车真正赋能实体产业智造与物流。未来，小竹无人车将坚持技术创新，持续完善产品与运营服务体系，携手更多生态伙伴拓展应用边界，共绘行业高质量发展新图景。</p>]]></description></item><item>    <title><![CDATA[中软国际参编的企业级FDE能力成熟度模型技术规范正式发布]]></title>    <link>https://www.elecfans.com/d/9002671.html</link>    <guid>https://www.elecfans.com/d/9002671.html</guid>    <pubDate>2026-12-03 16:42:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+	近日，由中国信息<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>研究院组织研制的《企业级前线部署工程（FDE）能力成熟度模型》技术规范正式发布。中软国际与华为、阿里云、腾讯云等产业头部企业及行业机构共同参与编制。 </p>
+<p style="text-indent:2em;">
+	此次规范在关注工程交付能力的基础上，进一步从企业整体视角，强化对组织协同、工程资产复用、项目治理及客户服务运营等能力的系统评价，推动FDE向持续化、体系化、规模化服务发展。是继参编《前线部署工程(FDE)交付能力成熟度要求》技术规范之后，中软国际在FDE领域标准化建设取得的又一成果。</p>
+<p style="text-indent:2em;">
+	在此次规范编制过程中，中软国际结合在能源电力、穿透式监管等领域的一线实践，以及自身FDE工程方法与服务体系建设经验，围绕业务场景识别与价值验证、前线团队与平台能力协同、工程资产沉淀与复用等方面提出建设性意见，参与相关能力要求及评价指标的研讨与完善，为企业级FDE能力标准化建设贡献实践经验。</p>
+<p style="text-indent:2em;">
+	深耕一线实践，构建企业级FDE服务体系</p>
+<p style="text-indent:2em;">
+	作为全栈全场景<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>产品和服务提供商，中软国际持续深化“Agen<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>c一体两翼”战略，依托三十年大型政企客户服务积淀，将行业知识、<a href="https://www.elecfans.com/soft/data/42-102/" target="_blank"><u>AI技术</u></a>与软件工程能力深度融合，持续构建以双循环工程方法为牵引、AI新集成为技术支撑、专业化组织协同为保障的企业级FDE服务体系。</p>
+<p style="text-indent:2em;">
+	双循环工程方法，实现业务价值与工程能力的同步提升</p>
+<p style="text-indent:2em;">
+	中软国际构建业务价值与能力沉淀双循环FDE工程方法。一方面，深入客户现场，通过目标对齐、场景共创、快速验证、工程实施与结果检验，推动AI解决真实业务问题；另一方面，将经过实践验证的行业知识、业务本体、智能体技能及工程工具沉淀为可复用资产，推动现场创新与平台能力双向促进，让每一次项目交付成为下一次价值创造的基础。</p>
+<p style="text-indent:2em;">
+	AI新集成，推动智能化能力融入企业核心业务</p>
+<p style="text-indent:2em;">
+	面向大型政企客户复杂的存量信息系统和多元技术生态，依托allmeta、灵析、SmartCode等产品与工程工具，推动大模型、智能体与企业既有业务系统、数据、知识及流程深度融合，解决AI应用从原型验证走向生产运行过程中的工程化难题，支撑企业核心业务智能化升级。</p>
+<p style="text-indent:2em;">
+	专业化组织协同，支撑企业级规模化服务</p>
+<p style="text-indent:2em;">
+	通过Echo与Delta团队协同，贯通业务洞察、方案共创、价值验证与工程交付，形成前线团队与平台支撑能力高效协同的服务机制。依托AI BootCamp战训营和项目实战，持续培养既懂行业业务、又具备AI工程能力的复合型人才，推动个人专业能力向企业级组织能力转化。</p>
+<p style="text-indent:2em;">
+	扎根行业现场，加速AI业务价值释放</p>
+<p style="text-indent:2em;">
+	中软国际坚持以业务价值为导向，以FDE为纽带，持续推动AI技术深入能源电力、穿透式监管、金融等领域的核心业务场景。</p>
+<p style="text-indent:2em;">
+	在能源电力领域，围绕能源企业生产运营与经营管理需求，深入发电预测、电力交易、生产调度等核心业务环节，融合行业知识与多智能体协同能力，推动气象研判、功率预测、市场分析、交易策略及发电计划等业务环节智能化协同，助力企业提升运营效率与智能决策能力。</p>
+<p style="text-indent:2em;">
+	在穿透式监管领域，面向大型企业集团及监管机构的监督管理需求，融合跨层级、跨系统业务数据、监管规则、行业知识与多智能体协同能力，围绕财务、采购、销售、投资等重点业务开展风险识别、关联分析、穿透核查与问题追溯，助力实现风险早发现、问题可追溯、监管可穿透，推动监管模式向全过程、智能化、精准化演进。</p>
+<p style="text-indent:2em;">
+	通过持续深入行业现场，中软国际不断将成熟的工程实践沉淀为行业解决方案与可复用资产，推动AI应用从单点突破走向规模化落地。</p>
+<p style="text-indent:2em;">
+	以标准促发展，以实践创价值</p>
+<p style="text-indent:2em;">
+	标准源于实践，实践推动创新。连续参与两项FDE技术规范编制，体现了中软国际对产业标准建设的积极参与，也为公司持续深化FDE服务体系建设提供了新的契机。</p>
+<p style="text-indent:2em;">
+	未来，中软国际将持续深化“Agentic一体两翼”战略，携手产业生态伙伴，推进FDE工程方法、技术平台、组织人才与行业解决方案持续创新，以专业化、体系化、规模化的工程服务能力，助力千行百业实现AI原生转型，为<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>产业高质量发展贡献力量。</p>]]></description></item><item>    <title><![CDATA[首届航盛科技创新大会圆满举行]]></title>    <link>https://www.elecfans.com/d/9002674.html</link>    <guid>https://www.elecfans.com/d/9002674.html</guid>    <pubDate>2026-12-03 16:46:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
 	11月27日，首届航盛科技创新大会在深圳顺利举行。大会以“以智变·创未来”为主题，以“创新总结、研讨、展望与表彰”为主线，汇聚整车企业、产业链伙伴及航盛各业务单元代表，集中呈现“十四五”期间产品技术与工艺技术创新成果，共话<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代汽车产业变革，展望“十五五”创新发展。</p>
 <p style="text-indent:2em;">
 	首届航盛科技创新大会，不仅是一次创新成果的集中检阅，更是一场面向全员的创新动员——在“十四五”积淀基础上，航盛将以大会为新起点，全面深化科技创新，让创新从战略部署走向研发、工程、制造和管理现场，深入基层、融入日常。</p>
@@ -1830,325 +3016,4 @@ $$f<em>{OUT}=fr<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</
 <p style="text-indent:2em;">
 	SCF-X / SCT-X 单相共模扼流圈系列提供多种电感值、<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>及磁芯尺寸选择，额定电压最高达 500 V<a href="https://m.hqchip.com/app/1703" target="_blank"><u>AC</u></a>/V<a href="https://www.hqchip.com/app/1703" target="_blank"><u>DC</u></a>，额定电流范围为 1～22 A，电感值范围为 0.07～95.26 mH，直流<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>（DCR）为 0.64～65.26 mΩ，工作温度范围为 −40°C 至 +130°C。在设计方面，低 DCR 设计有助于降低铜损与温升，而底座与外壳则符合 UL 94 V-0 阻燃等级，提供可靠的安全保障。</p>
 <p style="text-indent:2em;">
-	此系列适用于工业电源、<a href="https://www.elecfans.com/tags/逆变器/" target="_blank"><u>逆变器</u></a>、电力<a href="https://www.hqchip.com/app/1718" target="_blank"><u>转换器</u></a>、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>及 HVAC（暖通空调）设备等单相应用。此外，国巨集团亦推出 SCF-X / SCT-X 三相共模扼流圈系列，为三相工业<a href="https://www.elecfans.com/v/tag/4675/" target="_blank"><u>电力系统</u></a>提供更多元的 EMI 滤波解决方案，满足不同电力转换应用需求。</p>]]></description></item><item>    <title><![CDATA[海纳半导体获评2026年国家级专精特新重点“小巨人”企业]]></title>    <link>https://www.elecfans.com/d/9002790.html</link>    <guid>https://www.elecfans.com/d/9002790.html</guid>    <pubDate>2026-12-03 17:38:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	近日，浙江海纳<a href="https://m.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>股份有限公司（以下简称“海纳”或“公司”）荣获国家级专精特新重点“小巨人”企业称号。这份国家工信部的荣誉，是对公司深耕半导体硅片领域、坚持专精创新发展的肯定与赋能。</p>
-<p style="text-indent:2em;">
-	国家级专精特新重点“小巨人”企业，由工信部在专精特新“小巨人”企业中择优遴选产生，是国内专精特新企业培育体系中的最高层级标杆。</p>
-<p style="text-indent:2em;">
-	从浙江省专精特新中小企业，到国家级专精特新“小巨人”企业，再到本次获得国家级专精特新重点“小巨人”企业，海纳完成了专精特新成长之路的关键进阶。该项认定，印证了公司在半导体硅片材料领域扎实的技术积淀、持续迭代的创新能力与稳健的市场竞争力。</p>
-<p style="text-indent:2em;">
-	此次获评工信部国家级专精特新重点“小巨人”企业，既是沉甸甸的荣誉，更是一份责任与全新起点。此前公司获得发改委政策性金融工具支持，同样也是国家层面对公司战略价值与发展潜力的高度肯定。两项国家级认可先后落地，意味着海纳已在专精能力、产业价值等多个维度获得国家相关部门的肯定与赋能，充分印证了海纳在半导体核心材料赛道的关键地位与价值。</p>
-<p style="text-indent:2em;">
-	未来，公司将持续加大研发投入，紧扣半导体产业前沿方向，以创新驱动、精益管理夯实发展根基；以开放合作、优势互补深化产业链协同联动；持续强化半导体核心材料的研发与稳定供给能力，为中国半导体材料产业高质量发展注入专精力量。</p>]]></description></item><item>    <title><![CDATA[应用于DrMOS器件封装的高可靠性焊料]]></title>    <link>https://www.elecfans.com/d/9002840.html</link>    <guid>https://www.elecfans.com/d/9002840.html</guid>    <pubDate>2026-12-03 18:17:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>算力硬件的快速迭代，推动数据<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>单机功耗与<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>密度持续攀升，对供电系统提出了更高要求。DrMOS（Driver-<a href="https://www.elecfans.com/tags/mosfet/" target="_blank"><u>MOSFET</u></a>）将高边、低边功率MOSFET与驱动IC集成于同一封装内，简化了<a href="https://www.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>M（Voltage Regulator Module）外围电路，缩减了功率环路面积，是通用服务器<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>低压大电流降压供电的主流功率器件。然而，受自身架构限制，常规DrMOS器件未集成电流与温度检测单元，难以满足高端<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a> <a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a>超多相并联供电对闭环控制与故障监测的需求。SPS（Smart Power Stage，智能功率级）是DrMOS的升级器件，在功率环路集成的基础上，进一步集成了采样、保护与遥测功能，可适配60~80相的超多相VRM系统，满足新一代高功耗GPU对稳压均流及长期可靠性的要求。目前，高可靠SPS已成为AI数据中心的<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>体系中用量最大、迭代最快的核心功率器件之一。</p><p><strong>当前 DrMOS/SPS 以塑封表面贴装封装为主流形式，按芯片集成与互连方式可分为两大技术路线：</strong></p><ol><li><strong>多芯片封装路线（PQFN 形式）：</strong> 将驱动 IC、高边功率 MOSFET 与低边功率 MOSFET 分别贴装于同一引线框架上，再通过 Cu Clip 与金线（或铜线）键合实现互连，参考图1。</li></ol><p><img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQS6AH_VTAAL9geIUi70969.png" alt="图片1.png"/></p><ol start="2"><li><strong>单<a href="https://bbs.elecfans.com/group_67" target="_blank"><u>芯片封装</u></a>路线（</strong><strong>T****LGA 形式）</strong> ：采用 BCD 工艺，在晶圆级制程中将 Bipolar、CMOS 与 DMOS 三类器件集成于同一颗芯片内；该单芯片直接贴装于有机基板上，无需引线键合，塑封后在封装底部形成 LGA 焊盘，并在后段制程中通过SMT工艺焊接至 基板。</li></ol><p>我们来解析多芯片DrMOS器件的封装的工艺流程以及使用到的芯片键合材料。整个产品封装流程为：引线框架印刷锡膏→低边MOS芯片倒装→高边MOS芯片贴装→芯片上点/印刷锡膏→铜片Clip贴装→回流焊接→助焊剂清洗→IC 芯片贴装→键合→塑封以及后段封装工艺。主要的Die Bond和 Clip Bond工艺过程如下，参考图2。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQTiAfOxbAAK46qbTOko579.png" alt="图片2.png"/></p><p>图2 DrMOS器件的<a href="https://www.elecfans.com/tags/dac/" target="_blank"><u>DAC</u></a>A工艺流程</p><p>在实际的生产中，在芯片上方的锡膏工艺选择可以选点锡或者印刷工艺。芯片与框架焊接，Clip铜片与芯片焊接层材料相同，为锡铅焊料，可选材料有Pb92.5Sn5Ag2.5。这种材料液相线温度为294 ℃左右，其回流焊接峰值温度在360~400℃之间，业界通用的助焊剂在此峰值温度下会碳化，因此焊接材料助焊剂的选择是产品工艺设计的重中之重。</p><p>PbSn5Ag2.5是主流的选择，该合金的关键特性如下，参考表1。</p><table><thead><tr><th><a href="https://www.elecfans.com/outside?redirect=#" target="_blank">Alloy</a></th><th>Liquidus – Solidus <a href="https://www.elecfans.com/tags/te/" target="_blank"><u>Te</u></a>mperature (℃)</th><th>Thermal Conduc<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>vity (W/m°K)</th><th>CTE(μ/°K) (85-150⁰C)</th><th>Electrical Conductivity(S/m)(x10E+06)</th><th>Young Modulus (GPa)</th><th>Poisson Ratio</th><th>SPECIFIC HEAT CAPACITY (J/gK)</th></tr></thead><tbody><tr><td>PbSn5Ag2.5</td><td>294-287</td><td>47</td><td>25</td><td>4.75</td><td>22.86</td><td>0.41</td><td>0.19</td></tr><tr><td>Test reference</td><td>ASTM D3418</td><td>ASTM E1461</td><td>ASTM E831</td><td>Calculated</td><td>ASTM C597</td><td>ASTM C597</td><td>ASTM E1269 DSC</td></tr></tbody></table><p>表1 PbSn5Ag2.5的关键特性表</p><p><strong>多芯片封装工艺流程中及各工序的关键质量特性：</strong></p><p><strong>BLT厚度及均一性：</strong> 焊料层过厚增大热阻；过薄易出现锡膏发干；厚度不均匀造成应力分布不均匀带来可靠性风险。因此钢网开孔尺寸选择和印刷参数的匹配性是尤为重要的，参考图3。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQWiAUEkRAAHVHkX1ofk939.png" alt="图片3.png"/></p><p>图3印刷工艺的关键参数</p><p><strong>焊点空洞率</strong> ：空洞会恶化热阻，产生局部的热点，需要匹配合适的回流工艺以及温度曲线，即控制升温斜率、峰值温度、回流时间以满足空洞率的标准：单空洞＜5%，整体空洞＜10%。在实际的生产中使用不同的回流工艺得到的空洞表现如下，即非真空条件整体空洞＜5%；在真空回流条件下整体空洞&lt;3%，参考图4-1&amp;4-2。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQW-Adi5NAASCV_KcK8c898.png" alt="图片4.png"/></p><p>图4-1非真空回流</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQXeAJmmfAAZMYXq6tpk178.png" alt="图片5.png"/></p><p>图4-2真空回流</p><p><strong>助焊剂残留物的风险与可清洗性：</strong></p><p>a) <strong>漏电与短路风险</strong> ：残留的离子性物质在潮湿条件下溶解，可能降低绝缘<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>；在偏压作用下还可能发生电化学迁移，形成枝晶并导致短路。</p><p>b) <strong>界面粘接不良：</strong> 残留物可能妨碍塑封料附着力，增加分层或界面剥离的风险。</p><p>c) <strong>热与<a href="https://www.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>可靠性下降</strong> ：界面缺陷及残留物吸湿可能加剧热循环中的应力集中，导致裂纹、分层或焊点疲劳。</p><p>d) <strong>工艺与检测问题：</strong> 残留物可能造成外观异常，或干扰后续引线键合和封装工序。</p><p>e) <strong>助焊剂残留物的可清洗性：</strong> 助焊剂残留物的可清洗性通常与助焊剂的配方有很强的相关性。同时，还需要搭配不同的清洗剂和清洗工艺进行清洗。</p><p><strong>贺利氏能够为<strong><strong>DrMOS</strong></strong> (PQFN/DFN封装)提供的锡膏材料如下表2：</strong></p><p><img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQYGAIyMBAAHktxJEIRg586.png" alt="图片6.png"/></p><p>表2产品清单及产品特点</p><ol><li>RM218系列是工艺窗口较宽且稳定的高铅锡膏，可同时适用于印刷和点锡工艺。DA5119系列是贺利氏松香基高铅锡膏的最优版本，能提供更宽的工艺窗口的同时，相比RM218其助焊剂残留物更少。DA5120系列是迭代的产品，全新的助焊剂体系为解决助焊剂残留清洗问题提供强有力的帮助，即减少助焊剂残留的比例，同时提高了残留物的可清洗性。</li><li>DA5120 快速清洗测试：</li></ol><p>a) 印刷到引线框架上</p><p>b) 回流焊峰值温度360℃</p><p>c) 清洗：IPA加热到60度清洗5mins</p><p><img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQYqAQYKYAAd1CokUTQg312.png" alt="图片7.png"/></p><p><strong>小结：</strong> 新一代的高铅锡膏产品在经过回流焊之后呈现极少量的助焊剂残留物，这些残留物在经过IPA在60度的条件下清洗5分钟后可被去除。</p><p>最后，贺利氏能够为DrMOS器件的封装提供不同迭代的高铅锡膏产品，同时，还有金/铜键合线材。在无铅化和高可靠性以及高散热的要求下，可以提供更高阶的烧结银产品。</p></div>]]></description></item><item>    <title><![CDATA[从EDA到IDE，AI Agent入局，实战解读自然语言高效驱动硬件设计]]></title>    <link>https://www.elecfans.com/d/9002841.html</link>    <guid>https://www.elecfans.com/d/9002841.html</guid>    <pubDate>2026-12-03 18:17:00</pubDate>    <description><![CDATA[<p>
-	随着大模型与智能体技术持续落地，<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a> 正逐步深度走进硬件研发场景，不再局限于简单的代码补全，开始贯穿 <a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a> 原理图、布局布线、<a href="https://bbs.elecfans.com/zhuti_dfm_1.html" target="_blank"><u>DFM</u></a> 校验，以及<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>代码生成、工程调试、验证适配等核心环节。在传统硬件开发流程里，版图、固件开发工具迭代慢、对<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>经验依赖重。依托生成式AI，现在仅靠自然语言下达指令，就能实现硬件智能设计，为这条链路带来全新解法。</p>
-<p>
-	11月18日，由<a href="https://www.hqchip.com/ask/" target="_blank"><u>华秋</u></a>智联倾力打造的产业直播栏目《芯灵硬见》，聚焦“自然语言驱动硬件设计，AI重构<a href="https://m.elecfans.com/v/tag/1053/" target="_blank"><u>EDA</u></a>与IDE开发全链路”这一主题，本次直播特别邀请华秋EDA与国民技术的技术专家，分享华秋EDA与DSH 智能体的组合，如何用Agent 能力重构传统 PCB 设计流程，以及国民技术最新推出的N32Studio，作为AI原生IDE在<a href="https://www.elecfans.com/v/tag/232/" target="_blank"><u>嵌入式开发</u></a>全链路的落地实践等主题，一同探讨智能体时代硬件研发的新范式、新工具与实战经验。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgKAHg0MAAOFtHAdSyc909.png" alt="wKgzfWsOIViABTfBABdmXEYTVSo056.png"/></p>
-<p>
-	<strong>DSH落地AI EDA：自然语言驱动原理图生成与 PCB 自动布局布线</strong></p>
-<p>
-	在硬件创新<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>分享环节，华秋EDA产品经理邵中尉带来基于华秋<a href="https://bbs.elecfans.com/zhuti_kicad_1.html" target="_blank"><u>Kicad</u></a>的DSH（DeepSeek Harness）平台的技术演示，详解内置AI助手、原理图生成、PCB 自动布局布线能力与落地边界，展示 AI 重构 PCB 设计链路的实际进展。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQgOAV7bDAAL1G7a0Udw155.png" alt="wKgzfmsOIWaAKasOABeNX24qb2w630.png"/></p>
-<p>
-	邵中尉介绍，华秋DSH 可通过华秋 EDA 官网eda.cn下载安装，工程管理器内置大量演示样例，方便开发者快速上手。平台嵌入 DeepSeek 基座打造原生 AI 助手，支持自然语言和原理图、PCB 工程直接交互。使用前用户有两种接入方案，既可自行配置大模型 A<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a> Key，也可订阅华秋自研 AI auto module 服务。模型能力越强，设计输出效果越好，但成本也相应更高。整套能力依托插件体系实现，既有DeepSeek 生态插件，也有华秋自研工作流插件，原理图生成、PCB自动布局布线等核心能力，都跑在华秋自研的专属流程上。</p>
-<p>
-	AI 助手可以完成工程信息<a href="https://www.hqchip.com/ask/" target="_blank"><u>问答</u></a>、设计诊断、创建设计三类工作。邵中尉表示，开发者可以直接提问，让 AI 解析项目功能、<a href="https://m.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>硬件模块、查询器件引脚定义与连接关系；也可以针对 PCB 布局布线做诊断，由 AI 输出合理性判断和修改建议，不过诊断质量依赖大模型本身能力，AI 给出的告警信息需要工程师人工复核，部分提示不一定是真实设计错误。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgSAa_6MAAN7QYuzP3o109.png" alt="wKgzfmsOIXSAa8NLABUqq4FYYrQ353.png"/></p>
-<p>
-	用户用自然语言描述需求即可生成原理图，以智能门禁工程为例，输入需求后，一般 10 分钟内就能输出原理图方案，过程中还会弹出交互卡片，供开发者选定主控芯片等关键器件细化需求；生成结果可直接载入编辑器，同步带出主控芯片、阻容、<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>、<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>等配套电路。</p>
-<p>
-	原理图生成后，工具会同步产出带器件初步散落排布的 PCB 文件，需要设计师先绘制板框，再手动触发自动布局布线。</p>
-<p>
-	邵中尉演示了两种场景：板框充裕的两层板案例，<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>、<a href="https://bbs.elecfans.com/zhuti_rf_1.html" target="_blank"><u>天线</u></a>、屏幕等器件排布规整，布局耗时约七八分钟；紧凑型板框案例，屏幕封装外置，其余器件受限在狭小区域内，布局耗时约10分钟。布局完成后再启动自动布线，工具逐根完成走线、自动规划过孔，支持双层板正反层走线；布线结束后，还可通过自然语言指令调用接口一键整板铺地铜。设计收尾阶段，平台支持DFM 校验，完成检查后可直接跳转华秋Kicad提交PCB 制造订单，打通从设计到下单量产的链路。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgWAJVScAAQd_LGSrjk062.png" alt="wKgzfWsOIYGAYD0OABTPuO9L6FI686.png"/></p>
-<p>
-	针对现场工程师提问，邵中尉坦诚说明当前AI的能力边界。这套 AI 自动布局布线，在百 Pin 左右中小规<a href="https://m.elecfans.com/v/tag/1180/" target="_blank"><u>模电</u></a>路上可靠性较好，生成的设计可以直接投入生产；四层板布线表现尚可，但四层以上 PCB，布局效果、布线连通率距离资深工程师还有差距，相关优化版本正在迭代，预计很快发布小版本更新。</p>
-<p>
-	他补充，AI 和传统 PCB 布局布线<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>是互补关系，器件摆放要优先遵从 EMI、散热、结构工艺经验，比如接插件放在板边、去耦电容贴近芯片引脚、天线远离干扰源，这类零散、难以全部固化为硬代码的设计经验，交由 AI 识别理解，再配合传统布线算法完成走线，是当下 AI EDA 的主流路线。</p>
-<p>
-	在他看来，AI 重构硬件设计不是遥远的拐点事件，变革正在当下持续发生。AI 先改变前端<a href="https://bbs.elecfans.com/zhuti_dianlu_1.html" target="_blank"><u>电路设计</u></a>，后续还将持续向 PCB 制造端延伸，重塑整个硬件开发链条。开发者可通过华秋 EDA 官网查阅完整中文文档，持续跟踪平台迭代动态。</p>
-<p>
-	<strong>国民技术 N32 Studio AI IDE：以AI重构嵌入式开发全链路</strong></p>
-<p>
-	在技术分享会上，国民技术N32Studio负责人代勰鑫带来主题分享《重构嵌入式开发，N32 Studio AI-IDE全链路实践》，围绕 AI 原生 IDE 的设计理念、落地演示、可靠性验证与未来路线展开讲解，直击嵌入式工程师环境搭建、初始化配置、代码开发的传统痛点。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQgWARdj9AAMgh-OjCa4201.png" alt="wKgzfWsOIY6AdvpGABeNX_n00UQ865.png"/></p>
-<p>
-	代勰鑫表示，嵌入式开发长期存在环境部署繁琐的痛点，不少工程师调试一颗 <a href="https://www.hqchip.com/app/1721" target="_blank"><u>LED</u></a>，光搭建开发环境就要耗费一天。不同于多数友商 IDE 基于 Eclipse 插件搭建、动辄 2-3GB 的体量，N32 Studio 深度基于 VS Code 基座打造，整体安装包控制在 200MB 以内，配套的 Cube 芯片库单包压缩至 10MB 以内，轻量化是核心设计目标之一。N32 Studio AI-IDE项目立项之初团队便定下方向，让 AI 主导设计，让人类提供灵感。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgaAHWGbAAJeEnI9bRQ408.png" alt="wKgzfWsOIZyAeHs7ABc4OKmAzpI558.png"/></p>
-<p>
-	平台内置开发者社区作为模型桥接窗口，支持多种模型方案，既可以使用平台默认模型，也支持企业私有化部署自有大模型。研发阶段团队选用 DeepSeek V4 Flash 中等能力模型做验证，同时兼容其他第三方大模型。一大特色是本地 MCP 服务，芯片完整知识库内嵌在Cube库中，大量配置查询可以在本地完成，不强制依赖互联网。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQgaAGKhfAAIoK2cldZM386.png" alt="wKgzfWsOIaaAb1h4ABTjOmCY9jo636.png"/></p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgeAPjTWAAL4yehioHQ282.png" alt="wKgzfmsOIbCAL8llABdFLWJRp1M869.png"/></p>
-<p>
-	国民技术N32Cube_AI实现自然语言驱动外设配置，开发者用一句话描述需求，由AI 化为配置参数，工具自动完成<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>树、GPIO、<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a>、<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>、中断等外设配置，一键生成初始化代码，打通需求描述与嵌入式开发之间的链路，降低MCU开发门槛。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgiAFa10AAOV3n_Ffkw562.png" alt="wKgzfmsOIbuAadp7ABdSM6hYk4M733.png"/></p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgiAZxf4AAK3PeUkJ-Y128.png" alt="wKgzfWsOIcOAeElxABe0VpOlVBU421.png"/></p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQgmAPsOmAAINXjPyM-E326.png" alt="wKgzfWsOIcqAWdvhABYatJ0dAB8710.png"/></p>
-<p>
-	现场代勰鑫完成全流程实操演示，绿色免安装包解压即可使用，内置GCC、OpenOCD、调试插件与中文语言包，插上调试器后IDE可自动识别国民N32芯片。仅依靠自然语言指令，AI智能体自动完成工程新建、引脚分配、定时器与PWM 配置、代码生成、编译、烧录。从 LED 闪烁，到配置定时器输出 PWM 实现三路呼吸灯效果，全程由AI自动完成硬件配置与代码编写，工程师仅需确认执行。他提到，这套方案同样支持PID调试、<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机控制</u></a>、<a href="https://www.elecfans.com/tags/数字电源/" target="_blank"><u>数字电源</u></a>开发，也已经完成 <a href="https://www.elecfans.com/v/tag/538/" target="_blank"><u>Linux</u></a> 系统移植验证，<a href="https://www.elecfans.com/tags/RTOS/" target="_blank"><u>RTOS</u></a>、<a href="https://bbs.elecfans.com/harmonyos" target="_blank"><u>鸿蒙系统</u></a>移植也具备可行性。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQgqAb7eRAAKYYJh-VNM528.png" alt="wKgzfmsOIdOAV_5WABc4OLRjXDQ857.png"/></p>
-<p>
-	针对大家关心的代码可靠性，代勰鑫介绍，团队完成了严格闭环测试。依托 DeepSeek 大模型，基于 <a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K 全部 Demo 生成 2000 多条测试用例，由 AI 自动校验，再由人工逐条复核，保障 Cube 输出的初始化代码可信。他同时给出工程经验，自然语言需求描述尽量精简，在有限上下文下，短描述稳定性更高。在他看来，可视化配置工具不会被 AI 替代，而是成为人与AI 沟通的桥梁，由厂商负责 “可视化配置到初始化代码” 这一段的可靠性闭环，最终仍需要工程师完成整机测试验证。</p>
-<p>
-	在问答环节，代勰鑫披露芯片支持路线，当前优先落地 N32H49X 等 6 个系列，后续持续扩充<a href="https://www.elecfans.com/tags/蓝牙/" target="_blank"><u>蓝牙</u></a>、小封装等产品线，目标在明年七八月份实现国民全系芯片覆盖。面对 AUTOSAR 架构是否会受到冲击的提问，他判断冲击有限，AUTOSAR 本质是工具链与标准化流程体系，可视化配置、人工审核、分级闭环仍是保障功能安全的关键。针对 Agent 协同架构，他认为受限于大模型上下文窗口与幻觉问题，Agent-to-Agent 分工协作模式会长期存在，由不同智能体各自完成小闭环，串联完成完整开发流程。</p>
-<p>
-	另外，平台模型架构上，智能体选用 Cloud Code，底层推理大模型采用 DeepSeek，团队也在持续推进全链路国产模型适配。N32 Studio 插件可直接在 VS Code 插件市场获取，新用户注册还赠送 3 美元Token额度，降低工程师上手门槛。</p>]]></description></item><item>    <title><![CDATA[基于PROFIBUS转PROFINET网关的机器视觉系统互联方案]]></title>    <link>https://www.elecfans.com/d/9002793.html</link>    <guid>https://www.elecfans.com/d/9002793.html</guid>    <pubDate>2026-12-03 17:18:00</pubDate>    <description><![CDATA[<p>在<a href="https://www.elecfans.com/v/tag/633/" target="_blank"><u>工业自动化</u></a>体系里，<a href="https://www.elecfans.com/tags/机器视觉/" target="_blank"><u>机器视觉</u></a>是核心感知单元，承担产品定位、缺陷检测、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>随动引导等任务，为产线质量管控提供关键数据支撑。PROFIBUS与PROFINET作为主流工业总线，广泛应用于各类<a href="https://www.elecfans.com/v/tag/1687/" target="_blank"><u>自动化设备</u></a>；当原有PROFIBUS主站设备需要接入以 PROFINET 为基础的视觉网络时，无锡耐特森PROFIBUS主站转PROFINET从站网关就成为异构设备互联的核心载体。PROFIBUS是成熟的经典现场总线，抗干扰能力强，可在复杂工业电磁环境稳定传输设备状态、控制指令，在存量老产线保有量很大。不过受技术架构限制，它传输带宽有限，高实时、大数据场景适配性不足，网络组态与后期维护门槛偏高。</p><img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfmsRJr2AP55fAAo1mdhtBQE363.png" alt="wKgzfmsRJr2AP55fAAo1mdhtBQE363.png"/><p><br/>PROFINET依托<a href="https://www.hqchip.com/app/1720" target="_blank"><u>以太网</u></a>发展而来，具备高带宽、强实时性优势，海量图像数据可快速交互，组网灵活，扩容调试便捷，契合新一代视觉系统的数据交互需求。但多数工厂还留存大量稳定可用的 PROFIBUS老旧设备，全部换新成本极高。如何盘活存量 PROFIBUS 资产，打通其和PROFINET视觉系统的数据链路，是产线升级的常见痛点。无锡耐特森PROFIBUS主站转PROFINET从站网关相当于协议转换的<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>中转枢纽，完成两种总线的数据互通，数据交互时，网关接收 PROFIBUS主站下发的报文，完成协议解析、数据重组，转换成 PROFINET从站格式上传至视觉系统；反向链路中，视觉系统或者PROFINET主站反馈的检测结果、控制<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，同样由网关转译成PROFIBUS报文回传给原有主站及其下位设备，实现双向数据交互。网关依靠专用转换硬件与内置固件管控数据流转，保障转换过程数据完整、时序稳定，避免丢包与通信错乱。</p><img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfmsRJsKAPSy7AAp9aDi-nkA565.png" alt="wKgzfmsRJsKAPSy7AAp9aDi-nkA565.png"/><p><br/>某电子制造工厂原有检测线搭载PROFIBUS<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>的视觉采集单元，用于产品外观、尺寸初检。产线智能化改造阶段，新增一套高性能 PROFINET视觉检测平台，依托高级<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>识别微米级微小缺陷。通过部署该款协议网关，原有PROFIBUS视觉硬件无需拆除替换，直接对接新PROFINET视觉系统。方案大幅削减硬件投入，缩短产线停产改造周期，快速恢复生产，整套视觉检测体系的缺陷识别能力同步升级，兼顾存量设备价值与新系统的高性能优势。</p><p><br/>PROFIBUS主站转PROFINET从站网关有效化解总线协议不兼容问题，实现新旧视觉设备协同联动，助力视觉系统迭代升级。作为异构总线之间的通信转换器，它打通不同协议设备的数据通道，赋能视觉检测环节提质增效。伴随智能制造、工业 4.0 持续落地，这类协议转换网关会在更多自动化场景落地，帮助工厂搭建更柔性、高效的自动化产线。</p>]]></description></item><item>    <title><![CDATA[Samtec 1.00mm 排母连接器及选型方案]]></title>    <link>https://www.elecfans.com/d/9002800.html</link>    <guid>https://www.elecfans.com/d/9002800.html</guid>    <pubDate>2026-12-03 17:20:00</pubDate>    <description><![CDATA[<p><a href="https://m.hqchip.com/app/1514" target="_blank"><u>排母</u></a>（Socket / Recept<a href="https://m.hqchip.com/app/1703" target="_blank"><u>ac</u></a>le）在 Sam<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>c 的 1.00mm 这一档不算主力，但用得很集中：小模块、<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>板、工控主板的板对板互连，凡是空间卡在 1.27mm 放不下、0.80mm 又嫌贵的项目，基本都会落到这里。</p><p>这一档的间距是 1.00mm（0.0394"），常见产品有 CLM、BKS、MLE 三个系列，外形接近但触点结构和配对件完全不同，选错一个字段就要换料。</p><img src="https://file1.elecfans.com/web3/M00/7E/58/wKgzfmsRM5WAHjGDAAxoTHt_Bws664.png" alt="wKgzfmsRM5WAHjGDAAxoTHt_Bws664.png"/>FTM/CLM-136-02-F/L-DV<h3>一、三个系列的定位</h3><p>CLM 是这一档用得最多的一个：1.00mm 间距、双排、SMT 低背结构，本体高度 2.26mm，最多 100 位。触点是 <a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>Ti</u></a>ger Claw 双擦结构，支持上下双向进针（top and bottom entry），排布上允许「穿透式」接触——同一排的两个位置可以同时被针穿过，布线上比单触点灵活。</p><p>BKS 是极化微型排母，带防呆结构，配对件是 BKT <a href="https://m.hqchip.com/app/1529" target="_blank"><u>端子</u></a>料带。它的价值在于防误插：两个外形一样的<a href="https://www.hqchip.com/app/1515" target="_blank"><u>连接器</u></a>并排放在一起时，极化能保证插不错。代价是位置数比 CLM 少，且必须和 BKT 成对使用。</p><p>MLE 走的是成本路线，Tiger Beam 单梁触点，结构和工艺都比 CLM 简单，适合插拔次数少、成本敏感的场合。单梁意味着接触压力和抗振动能力弱于双擦结构，这一点在选型时要有数。</p><p>还有一个常见混淆：MEC1 和 HSEC1 也是 1.00mm 间距的母座，但它们是卡缘（Edge Card）连接器，插的是金手指板边，不是<a href="https://www.hqchip.com/app/1513" target="_blank"><u>排针</u></a>。按「排母」找料时不要把它们算进来。</p><img src="https://file1.elecfans.com/web3/M00/7E/4F/wKgzfWsRM9aAFG8QAANoEpC8IUc444.png" alt="wKgzfWsRM9aAFG8QAANoEpC8IUc444.png"/>CLM-112-02-F/L-D<h3>二、命名解析：CLM-130-02-L-D</h3><p>CLM 是系列名，1.00mm 间距低背双触点 SMT 排母；130 是位数代码，写法为「1 + 每排位数」，即每排 30 位、双排共 60 针，CLM-102 就是每排 2 位共 4 针；02 是引脚样式，对应表面贴装；L 是镀层，接触区 10µin 金、焊尾哑光锡，F 为闪金、S 为 30µin 金；D 表示双排，单排写 S。</p><p>常见后缀还有 -K（拾放膜，贴片机吸嘴用）、-TR（卷带）、-FR（整卷起订）。BKS 和 MLE 的字段结构类似，但系列名不同、配对件也不同，跨系列套用字段会直接选错。</p><h3>三、选型方案</h3><p>针数先定。需要的<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>数除以二得到每排位数，再往上取标准档。1.00mm 这一档位数一般做到 50 位每排，超过就该考虑 0.80mm 或 0.50mm 的系列。</p><p>配对件决定系列。CLM 配 FTMH 一类 1.00mm 表面贴装针脚料带；BKS 只能配 BKT。两个系列的公母不能交叉搭配，位数的对应关系也必须一一匹配。需要防误插的场合，从一开始就选 BKS/BKT 这一对，不要指望 CLM 靠丝印区分。</p><p>镀层按插拔次数选。板内固定连接用 F 的闪金即可；常规工业与<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>计算用 L 的 10µin；反复插拔、潮湿或盐雾环境用 S 的 30µin。</p><p>结构上要看两点：一是是否需要上下双向进针，需要就锁定 CLM 的双擦结构；二是堆叠高度，1.00mm 这一档的合高由公母双方的引脚样式共同决定，只改一侧凑不出目标高度。</p><p>工艺上要有准备。1.00mm 间距的钢网开口比 1.27mm 更窄，锡量与共面性都更敏感；SMT 排母的焊盘设计要按官方 footprint 来，自己按经验画的焊盘在回流后容易出现偏移或立碑。</p><h3>四、国产替代方案</h3><p>WORLDPO（深圳市沃德披欧精密器件有限公司）对 1.00mm 这一档排母做 1:1 兼容替代，命名沿用「W + 系列 + 位数 + 引脚样式 + 镀层 + 排数」的结构，<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>尺寸、针位排布与焊盘位置逐项对齐，<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a> 不用改。</p><p>以 CLM 为例，CLM-130-02-L-D 对应 WCLM-130-02-L-D；BKS 与 MLE 同理。需要说明的是，1:1 指的是接口尺寸与<a href="https://www.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>参数，插拔力、接触<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>与耐久性仍建议在首件上实测，尤其是单梁结构的 MLE，替代件的接触压力要单独验证。</p><p>常规位数、L 与 S 两种镀层深圳备现货，交期 7 到 15 天。切换时核对四项：系列（CLM / BKS / MLE 不可互换）、位数、引脚样式、镀层。</p>]]></description></item><item>    <title><![CDATA[BlackBerry QNX携手芯驰科技助力AI智能座舱加速量产]]></title>    <link>https://www.elecfans.com/d/9002797.html</link>    <guid>https://www.elecfans.com/d/9002797.html</guid>    <pubDate>2026-12-03 17:44:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	12月3日，在QNX 年度全球<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>大会上，Bl<a href="https://m.hqchip.com/app/1703" target="_blank"><u>ac</u></a>kBerry有限公司（纽约证券交易所代码：BB；多伦多证券交易所代码：BB）旗下业务部门QNX与芯驰科技宣布推出一款<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>智能座舱解决方案，为汽车制造商和<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>Ti</u></a>er 1提供车规级基础，助力AI智能座舱加速量产。</p>
-<p style="text-indent:2em;">
-	芯驰科技首席技术官孙鸣乐受邀出席本次QNX年度开发者大会，并发表主题演讲。该解决方案基于芯驰新一代X10 SoC 与QNX Hypervisor 8.0共同打造，采用<a href="https://www.elecfans.com/v/tag/502/" target="_blank"><u>Android</u></a>软件架构，可在单颗芯片上运行数字仪表、中控系统、车载信息娱乐系统及座舱AI应用，同时确保各功能之间的安全隔离。</p>
-<p style="text-indent:2em;">
-	这一里程碑成果建立在双方长期合作的基础之上。此前，双方合作推出的搭载芯驰X9智能座舱芯片搭载QNX全数字仪表和智能座舱解决方案，已在多款主流车型上实现量产。此次，双方进一步将芯驰X10芯片的 AI 创新能力与QNX Hypervisor虚拟化技术相结合，打造软硬件一体化解决方案，助力汽车制造商及 Tier 1高效开发车规级智能座舱系统、加快量产进程，并支持车辆全生命周期内的持续优化与升级。</p>
-<p style="text-indent:2em;">
-	软件迭代能力是芯驰产品长期价值的重要基础。芯驰持续完善Android与QNX两大平台的版本演进体系：X9与X10均已从QNX 7.1升级至QNX 8.0，并同步支持最新的Android 16。通过Android与QNX系统的持续演进，芯驰确保量产平台与主流系统生态保持同步，持续延长产品软件生命周期，为存量车型带来“常用常新”的体验。</p>
-<p style="text-indent:2em;">
-	作为面向 AI 时代打造的新一代智能座舱芯片，芯驰X10在算力、带宽及能效方面均实现提升。X10采用台积电4nm车规工艺，<a href="https://m.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a> 300 KDMIPS，<a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a> 3300 GFLOPS，并集成80 TOPS双核NPU，面向大语言模型优化。15<a href="https://www.elecfans.com/v/tag/9979/" target="_blank"><u>4G</u></a>B/s内存带宽可充分支撑多座舱应用并发和大模型负载。无需外置AI Box，单芯片即可替代“座舱SoC+AI Box”方案，支持最高9B参数规模的大模型运行。X10满足严苛车规标准，符合ISO 26262 ASIL-B和AEC-Q100要求。</p>
-<p style="text-indent:2em;">
-	此次全新智能座舱解决方案将X10增强的性能与算力优势，与QNX Hypervisor 8.0高性能微内核架构及硬实时能力相结合，充分发挥QNX在汽车<a href="https://m.elecfans.com/v/tag/2447/" target="_blank"><u>嵌入式系统</u></a>领域30余年的技术积累。</p>
-<p style="text-indent:2em;">
-	双方联合打造的车规级高性能智能座舱系统涵盖仪表、中控系统、车载信息娱乐系统及座舱AI应用。上述功能均运行于芯驰 X10 芯片之上，由 QNX Hypervisor 8.0 负责各系统之间的<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>、调度与安全隔离，为汽车制造商快速部署丰富的座舱功能及 AI 应用提供稳健可靠的技术基础。</p>
-<p style="text-indent:2em;">
-	在这一集成基础之上，QNX虚拟化技术进一步释放X10芯片与QNX Hypervisor 8.0组合方案的性能潜力，实现更快的系统启动、更高效的STR恢复以及更快的环视系统启动，从而帮助用户获得更加流畅、响应更迅速的座舱交互体验。</p>
-<p style="text-indent:2em;">
-	QNX 亚太区工程服务副总裁Harry Yu表示：“我们合作的汽车制造商越来越希望将AI置于座舱的核心，同时保持量产车型所必需的实时性能、系统隔离能力与可靠性。通过将芯驰X10芯片与QNX Hypervisor 8.0相结合，我们能够在单颗SoC上整合从仪表、车载信息娱乐系统到座舱AI的多种任务负载，同时满足这些系统对实时性能与安全隔离的严格要求。此前，我们与芯驰围绕X9开展的合作已支持多款主流车型的量产项目。此次推出的新方案将进一步为客户提供值得信赖的技术基础，助力新一代AI座舱体验更快实现量产。”</p>
-<p style="text-indent:2em;">
-	芯驰科技首席技术官孙鸣乐表示：“座舱将成为消费者最先感知到AI价值的场景之一。从能够理解上下文的语音助手，到能够根据驾驶者特点进行自适应调整的显示界面，AI正在为座舱体验带来更多可能。与QNX合作意味着，这些能力能够借助一个广受中国乃至全球汽车制造商信赖的平台落地到量产车辆上，让我们的客户能够将精力投入到能够使其车型脱颖而出的功能上。”</p>
-<p style="text-indent:2em;">
-	QNX作为软件驱动未来的基石，深受全球领先OEM和 Tier 1 的信赖，包括宝马、<a href="https://www.elecfans.com/tags/博世/" target="_blank"><u>博世</u></a>、大陆集团、东风汽车、吉利汽车、本田、梅赛德斯-奔驰、丰田、大众与沃尔沃等。其基础软件支持面向未来的工程设计，从智能数字座舱、高级驾驶辅助系统（<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>AS）、车载信息娱乐系统到域<a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>等领域，助力汽车制造商以更快速度、更低成本将创新推向市场。</p>
-<p style="text-indent:2em;">
-	关于芯驰</p>
-<p style="text-indent:2em;">
-	芯驰科技是全场景智能芯片引领者，深度布局智能汽车与具身智能赛道。在智能汽车方面，芯驰面向未来<a href="https://bbs.elecfans.com/group_78" target="_blank"><u>汽车电子</u></a><a href="https://www.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>架构提供车规级SoC与高性能<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>产品，覆盖智能座舱、智能网关及核心车控等应用场景；在具身智能领域，芯驰提供覆盖具身“大脑-小脑-躯干-关节”完整架构的全栈芯方案。</p>
-<p style="text-indent:2em;">
-	芯驰全系列车规芯片累计出货量已突破1500万片，覆盖国内90%以上主机厂及部分国际主流车企，包括上汽、奇瑞、长安、东风、一汽、日产、本田、大众、理想等；具身智能方面，芯驰已经搭载头部具身智能公司的产品实现量产。</p>]]></description></item><item>    <title><![CDATA[中兴通讯2026年度全球供应商伙伴大会成功召开]]></title>    <link>https://www.elecfans.com/d/9002798.html</link>    <guid>https://www.elecfans.com/d/9002798.html</guid>    <pubDate>2026-12-03 17:45:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	12月2日，以“和合兴业 智赢未来”为主题的中兴通讯2026年度全球供应商伙伴大会在深圳召开。本次大会汇聚了中兴通讯全球众多战略合作伙伴、核心供应商，与会嘉宾围绕<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>产业链、智能算力、终端创新、供应链创新协同等主题发表演讲。</p>
-<p style="text-indent:2em;">
-	中兴通讯总裁徐子阳在开幕致辞中指出，2026年是国家“十五五”规划开局之年，也是中兴通讯战略纵深推进的关键之年。面对地缘格局调整与智能化浪潮，公司保持战略定力，锚定“连接+算力”双轮驱动战略，朝着“成为网络连接和智能算力的领导者”愿景迈进，前三季度营收1168亿元，同比增长16%，其中算力营收同比增长超70%。他表示，中兴通讯将持续深化创新与生态协同，统筹推进网络、算力、家庭及个人终端三大业务一体发展，以深厚的全栈技术积累，致力于成为AI产业链的价值贡献者，推动Token自由、AI普惠，让AI真正为客户、合作伙伴、消费者、产业和社会创造价值。</p>
-<p style="text-indent:2em;">
-	中兴通讯执行副总裁、首席运营官谢峻石作《“连接+算力”双轮驱动，协同共赢AI时代》主题演讲。他以“趋势·选择·努力”为主线，系统阐述了公司对AI的趋势判断与发展思考。他指出，当前AI仍处于早期阶段，技术高速迭代、竞争走向全栈、应用拉动投资，产业发展的逻辑和生态均发生了变化，中兴通讯坚持“连接+算力”双轮驱动，锚定网、算、端三大创新方向持续努力。在网络侧，聚焦“2+4”关键技术布局，保持6G持续领先，强化节点连接能力，以网强算；在算力侧，锚定OEX正交超节点，算电热协同调度，打造TCO最优AI基础设施；在终端侧，以AI为主航道，抢抓AI终端代际变革机遇。谢峻石表示，中兴通讯坚持开放解耦，协同产业链伙伴，把网做精、把算做强、把端做智，共建和合生态，共赢AI时代。</p>
-<p style="text-indent:2em;">
-	中兴通讯首席发展官崔丽围绕《与时俱进，智启兴程》主题，从趋势、竞争、泡沫三个维度分享对AI产业发展趋势、竞争格局与风险挑战的判断，提出全面内化技术红利，敏捷共舞不确定性，并系统阐述中兴通讯在AI领域的核心布局。她认为，AI正迈向超级智能（ASI）与人机共生新阶段，行业竞争也由单点性能的比拼转向系统能力的角逐。为此，中兴通讯从算力、连接、组织三大方向布局：算力方面构建算力、网络、存储、软件与<a href="https://www.hqchip.com/app/1521" target="_blank"><u>IDC</u></a>的极致协同优化闭环，实现TCO最优；连接方面打造全栈AI产品体系，加速走向AI原生；组织方面打造敏捷进化的“生物”组织，适配不确定性环境。她表示，中兴通讯致力于成为AI时代的价值贡献者，携手伙伴开放协作，共筑AI产业繁荣生态。</p>
-<p style="text-indent:2em;">
-	中兴通讯高级副总裁、终端事业部总裁倪飞以《智赢未来》为题，回顾2026年终端业务进展并展望2027年布局。他表示，面对存储涨价、AI虹吸与生态壁垒等挑战，中兴终端将坚持“AI+游戏”双赛道：AI侧从端侧智能先行，依托自研芯片、先进存储与存算一体能力支撑智能体<a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>逐代演进，推动AI从工具走向个人智能体；游戏侧以红魔、Neo双品牌协同，持续拓展电竞生态，同时以云终端、FWA及多形态终端构建跨设备智能生态，携手产业链伙伴共同穿越周期。</p>
-<p style="text-indent:2em;">
-	中兴通讯高级副总裁、供应链总裁杨建明作《和合兴业 聚势共赢》主题演讲。他指出，当前宏观环境多重变量交织，供应链正走向企业竞争的前沿。中兴通讯供应链将顺势应变，打造价值新变量：一是定位的转变，供应链正从“守门”走向“攻守兼备”，主动向前，与伙伴铸就交付领先、成本优势和可靠质量；二是技术的跃迁，以多智能体驱动信息流、实物流“双流”自主流转，推动供应链运作从自动向自主演进，实现供应链全域智能范式跃迁；三是伙伴关系的深化，秉持开放合作、优势互补、利他共赢、长期主义的理念，推进双向承诺、共建能力，以可靠伙伴关系筑生态内核，携手共赴数智未来。</p>
-<p style="text-indent:2em;">
-	和合兴业，智赢未来。中兴通讯将继续构建反脆弱供应链，打造供应链智能体，坚持以产业链协同创新为核心的战略采购，推动建立诚信互助、合作共赢的长期伙伴关系，共同支撑中兴通讯及产业链合作伙伴的商业成功，实现可持续发展。各方伙伴将同心携手，构筑和合生态，拥抱智能浪潮，聚力数实融合，共绘智能时代新图景。</p>]]></description></item><item>    <title><![CDATA[紫光同创荣获中兴通讯2026年度最佳服务支持奖]]></title>    <link>https://www.elecfans.com/d/9002799.html</link>    <guid>https://www.elecfans.com/d/9002799.html</guid>    <pubDate>2026-12-03 17:47:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	12月2日，以“和合兴业、智赢未来”为主题的中兴通讯2026年度全球供应商伙伴大会在深圳隆重举行。凭借长期稳定的服务质量、快速高效的支持响应与深度协同的合作能力，紫光同创从众多优秀合作伙伴中脱颖而出，荣获中兴通讯2026年度“最佳服务支持奖”。</p>
-<p style="text-indent:2em;">
-	作为中兴通讯长期信赖的核心合作伙伴，这已是紫光同创连续多年斩获中兴通讯服务类重磅荣誉。这份沉甸甸的认可，既是对紫光同<a href="https://bbs.elecfans.com/group_831" target="_blank"><u>创客</u></a>户服务能力的充分肯定，也是对双方多年战略协同、互信共赢的生动见证。</p>
-<p style="text-indent:2em;">
-	服务筑基：把“客户至上”落到每一次交付</p>
-<p style="text-indent:2em;">
-	中兴通讯年度供应商奖项以严苛著称，综合考量合作伙伴在质量保障、交付能力、响应速度与协同创新等多维度的综合表现。紫光同创能够持续赢得这份信任，源于其长期深耕客户领域所构建的全链路服务体系。</p>
-<p style="text-indent:2em;">
-	在紫光同创看来，服务不是交付之后的“补救”，而是贯穿合作全程的“陪伴”。从项目初期的需求对接、方案论证，到中期的联合调试、问题攻关，再到量产阶段的质量保障与持续支持，紫光同创坚持专属化的服务团队配置与高效的问题闭环机制，确保客户需求得到快速响应与充分解决。</p>
-<p style="text-indent:2em;">
-	同频共振：多年携手的战略协同</p>
-<p style="text-indent:2em;">
-	紫光同创与中兴通讯的合作，已走过多年。双方的合作范畴，也从早期的业务供应，逐步演进为技术创新、应用催熟、技术攻关、交付保障与生态打造等全方位、深层次的战略协同。</p>
-<p style="text-indent:2em;">
-	在实际项目中，紫光同创从项目预研之初便与中兴通讯团队并肩作战：围绕客户未来的技术方向与业务需求，共同开展前期论证与技术预研，协同攻克关键技术难点，把创新做在需求的最前端。这种联合研发创新模式，不仅显著缩短了客户产品从立项到落地的周期，也让双方的技术积累在一次次协同攻关中深度融合、彼此成就，真正实现了从“供应关系”到“创新共同体”的跃升。</p>
-<p style="text-indent:2em;">
-	随着<a href="https://m.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>加速从技术爆发迈向产业落地，产业生态体系正经历深刻重构。中兴通讯正围绕“网算电”新底座筑基、全域新空间触达、全场景新应用拉动三个维度打造极致TCO。紫光同创的服务能力与这一战略方向高度同频：通过前置化的技术协同、定制化的支持方案与持续化的服务升级，深度融入客户的技术演进与业务落地进程，与客户共同应对<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代的机遇与挑战。</p>
-<p style="text-indent:2em;">
-	向新而行：以服务升级共绘数智蓝图</p>
-<p style="text-indent:2em;">
-	立足新的起点，紫光同创将继续秉持“客户至上、高效协同、价值共创、共生共赢”的客户服务理念，把服务作为核心竞争力持续打磨。</p>
-<p style="text-indent:2em;">
-	面向未来，紫光同创将深化与中兴通讯在技术创新、应用催熟、市场拓展、服务升级等全方位的协同合作，以更贴近客户的服务机制、更敏捷的响应体系、更扎实的质量保障，助力客户践行AI普惠、互利共赢的产业愿景，构建开放繁荣的AI产业新生态，共筑智能社会新基石，共谱数智时代新篇章！</p>
-<p style="text-indent:2em;">
-	携手同创，芯耀未来。</p>]]></description></item><item>    <title><![CDATA[客户案例 | 从产品模型到自主选型：国创基础资源库助力尚坤工业数字化升级]]></title>    <link>https://www.elecfans.com/d/9002817.html</link>    <guid>https://www.elecfans.com/d/9002817.html</guid>    <pubDate>2026-12-03 17:48:00</pubDate>    <description><![CDATA[<p/><p style="margin-left:auto;"><strong>深耕工业零部件，持续完善产品服务</strong></p><p style="margin-left:auto;"/><p style="margin-left:5px;text-align:justify;"><span style="background-color:transparent;color:#3f3f3f;">尚坤工业始于2005年，深耕工业设备精密五金零部件领域二十余年，产品涵盖工业门锁、铰链、锁扣、快速夹、拉手、脚轮、脚杯及相关附件等，逐步形成多品类、多规格的产品体系。</span></p><p style="margin-left:5px;text-align:justify;"><span style="background-color:transparent;color:#3f3f3f;">凭借多年的制造积累与产品配套经验，尚坤已与多家世界500强企业建立长期合作，在产品配套、需求响应及项目协作方面积累了丰富经验。</span></p><p style="margin-left:auto;text-align:justify;"/><p><br/></p><p><strong>携手国创基础资源库，整合产品数字资源</strong></p><p><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">随着产品品类与规格不断丰富，客户对产品信息的需求也从外观了解、资料获取，延伸至参数筛选、结构确认和3D模型应用。此前，尚坤官网已支持单个产品模型及整包模型下载。为进一步完善产品数字化服务，尚坤与国创基础资源库开展合作。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><img src="http://images.elecfans.net/uploads/20261203/afa4486e-eefe-11f1-80b8-92fbcf53809c.png" alt="afa4486e-eefe-11f1-80b8-92fbcf53809c.png"/><img src="http://images.elecfans.net/uploads/20261203/afd22ae0-eefe-11f1-80b8-92fbcf53809c.png" alt="afd22ae0-eefe-11f1-80b8-92fbcf53809c.png"/></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">围绕尚坤的产品特点与选型需求，国创基础资源库对重点产品型号开展标准化数字建模，并整合产品参数、2D图纸、标注图、PDF手册及3D模型等资料，让产品信息形成</span><span style="color:#184bcc;"><strong>关联、可检索的数字化资源</strong></span><span style="color:#3f3f3f;">。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">目前，数字化产品覆盖门锁、铰链、锁扣、拉手、脚轮、脚杯、联轴器及相关附件等系列。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:center;"><span style="background-color:rgba(255,255,255,0.06);color:#0b43d1;"><strong>点击图片可跳转对应的系列子目录</strong></span></p><p style="margin-left:auto;text-align:center;"><span style="background-color:rgba(255,255,255,0.06);color:#0b43d1;"><strong>快速浏览产品与模型数据</strong></span></p><p style="margin-left:auto;text-align:justify;"><span style="color:#f36b38;"><strong><img src="http://images.elecfans.net/uploads/20261203/b00affbe-eefe-11f1-80b8-92fbcf53809c.png" alt="b00affbe-eefe-11f1-80b8-92fbcf53809c.png"/>门锁系列<img src="http://images.elecfans.net/uploads/20261203/b1e4de72-eefe-11f1-80b8-92fbcf53809c.png" alt="b1e4de72-eefe-11f1-80b8-92fbcf53809c.png"/>铰链系列<img src="http://images.elecfans.net/uploads/20261203/b1f259c6-eefe-11f1-80b8-92fbcf53809c.png" alt="b1f259c6-eefe-11f1-80b8-92fbcf53809c.png"/>锁扣系列<img src="http://images.elecfans.net/uploads/20261203/b20d1d06-eefe-11f1-80b8-92fbcf53809c.png" alt="b20d1d06-eefe-11f1-80b8-92fbcf53809c.png"/></strong></span></p><img src="http://images.elecfans.net/uploads/20261203/b22a36ac-eefe-11f1-80b8-92fbcf53809c.png" alt="b22a36ac-eefe-11f1-80b8-92fbcf53809c.png"/><p style="margin-left:auto;text-align:justify;"><span style="color:#f36b38;"><strong>拉手系列脚轮系列</strong></span></p><img src="http://images.elecfans.net/uploads/20261203/b4bfab40-eefe-11f1-80b8-92fbcf53809c.png" alt="b4bfab40-eefe-11f1-80b8-92fbcf53809c.png"/><img src="http://images.elecfans.net/uploads/20261203/b4d91756-eefe-11f1-80b8-92fbcf53809c.png" alt="b4d91756-eefe-11f1-80b8-92fbcf53809c.png"/><p style="margin-left:auto;text-align:justify;"><span style="color:#f36b38;"><strong>脚杯系列联轴器系列</strong></span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">通过产品信息与3D模型关联，客户可以进一步了解</span><span style="color:#184bcc;"><strong>产品外观、参数及结构尺寸</strong></span><span style="color:#3f3f3f;">，</span><span style="color:#184bcc;"><strong>为产品筛选和设计应用提供参考</strong></span><span style="color:#3f3f3f;">。</span><br/></p><p style="margin-left:auto;text-align:center;"><strong>从自主选型到设计调用，让产品应用更便捷</strong></p><p><br/></p><p style="margin-left:auto;text-align:justify;"><span style="background-color:transparent;color:#3f3f3f;">在产品数据整合的基础上，国创基础资源库进一步提供产品检索、参数化选型和模型调用等功能，</span><span style="background-color:transparent;color:#184bcc;"><strong>让数字化产品资源融入客户实际使用流程</strong></span><span style="background-color:transparent;color:#3f3f3f;">。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#f36b38;"><strong>01 参数化选型</strong></span></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">客户可</span><span style="color:#184bcc;"><strong>通过关键词、产品品类及相关参数筛选型号</strong></span><span style="color:#3f3f3f;">，并借助</span><span style="color:#184bcc;"><strong>参数化造型器</strong></span><span style="color:#3f3f3f;">调整产品参数，</span><span style="color:#184bcc;"><strong>实时查看3D模型变化</strong></span><span style="color:#3f3f3f;">，进一步了解产品结构与尺寸，获取所需模型及资料。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><img src="http://images.elecfans.net/uploads/20261203/b4f8c178-eefe-11f1-80b8-92fbcf53809c.png" alt="b4f8c178-eefe-11f1-80b8-92fbcf53809c.png"/></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="background-color:#f7faff;color:#f36b38;"><strong>02 多渠道产品查询</strong></span></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">国创基础资源库小程序设有尚坤品牌专区，支持产品型号查询、参数查看、3D预览及页面分享，</span><span style="color:#184bcc;"><strong>为客户日常选型和业务沟通提供便利</strong></span><span style="color:#3f3f3f;">。</span></p><p style="margin-left:auto;text-align:justify;"><br/><img src="http://images.elecfans.net/uploads/20261203/b5303ee6-eefe-11f1-80b8-92fbcf53809c.png" alt="b5303ee6-eefe-11f1-80b8-92fbcf53809c.png"/></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#f36b38;"><strong>03 工业软件模型调用</strong></span></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">通过国创基础资源库插件，产品模型可导入中望、SolidWorks、Creo等设计软件，供<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>在设备结构设计和产品装配过程中使用，减少重复建模工作。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><img src="http://images.elecfans.net/uploads/20261203/b9e14caa-eefe-11f1-80b8-92fbcf53809c.png" alt="b9e14caa-eefe-11f1-80b8-92fbcf53809c.png"/></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">此外，平台后台的产品浏览量与下载记录，也可为企业了解产品关注情况、开展市场跟进及后续产品优化提供参考。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;"/><p style="margin-left:auto;text-align:center;"><strong>数字化协同，让产品资源更好地服务客户</strong></p><p><br/></p><p style="margin-left:0px;text-align:justify;"><span style="background-color:transparent;color:#3f3f3f;">从原有模型下载，到产品参数、图纸与3D模型的进一步整合，尚坤通过此次合作</span><span style="background-color:transparent;color:#184bcc;"><strong>拓展了产品信息展示、自主选型与设计应用的方式</strong></span><span style="background-color:transparent;color:#3f3f3f;">。</span></p><p style="margin-left:0px;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">对于客户而言，产品资料</span><span style="color:#184bcc;"><strong>获取更加便捷</strong></span><span style="color:#3f3f3f;">，选型与设计过程也有了</span><span style="color:#184bcc;"><strong>更直观的模型支持</strong></span><span style="color:#3f3f3f;">；对于国创基础资源库而言，这也是产品数据整合与应用能力在工业零部件领域的一次实践。</span></p><p style="margin-left:auto;text-align:justify;"><br/></p><p style="margin-left:auto;text-align:justify;"><span style="color:#3f3f3f;">未来，尚坤工业将持续完善产品数字化服务，国创基础资源库也将围绕企业实际需求，推动数字化产品资源在更多业务场景中得到应用。</span></p><p style="margin-left:auto;text-align:justify;"/>]]></description></item><item>    <title><![CDATA[美信检测董事长杨振英：把“窄门”走宽，以长期主义做高端制造的质量“守望者”]]></title>    <link>https://www.elecfans.com/d/9002810.html</link>    <guid>https://www.elecfans.com/d/9002810.html</guid>    <pubDate>2026-12-03 17:55:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>在<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>检测苏州公司的接待区，当摄像机和录音笔完全关闭收起来后，首次接受专访的杨振英，肩膀明显放松了下来。他喝了口水，笑着说：“我这个人不太擅长讲故事。”</p><p>这句自谦，可以说是这次访谈最好的注脚。两个多小时的专访过程中，杨振英没抛出什么惊心动魄的桥段，反复说的，是 <strong>“活下来”“做擅长的事”“持续稳健”</strong> 。但一聊起失效分析、工业医院、材料科学和可靠性工程，他的话就又密了起来。</p><p><strong><strong>这些词听上去都不新鲜，却撑起了美信检测的</strong></strong>14年：2012年从"失效分析"这个冷门切口起步，如今已发展为以"工业医院"为定位的第三方检测机构。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/51/wKgzfWsRO_GADt2QAANjQnrxzgI978.png" alt="QQ截图20261203175216.png"/></p><p>美信检测是一家基于材料科学工程和可靠性工程打造工业医院服务模式，面向高端制造业提供检验检测、技术咨询和解决方案服务的第三方实验室。成立于2012年，如今服务已覆盖电子制造、<a href="https://bbs.elecfans.com/group_78" target="_blank"><u>汽车电子</u></a>、<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>、航空航天和<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>服务器等领域，帮助客户解决产品研发、生产、贸易等环节中与品质相关的问题。目前，公司在深圳、苏州、西安设有实验基地，各基地结合区域产业需求形成差异化能力。</p><p>在检测行业集体焦虑于低价内卷、市场出清的当下，这家300余人的公司，走出了一条特别的路——不刻意追风口，却在<a href="https://m.elecfans.com/v/tag/293/" target="_blank"><u>新能源</u></a>车、半导体、AI服务器这些最热闹的赛道上占住位置；规模不算大，却在材料失效分析这样的细分领域形成了难以替代的能力。</p><p><strong>“窄门”</strong> 常被用来形容那些难走却越走越宽的路；放到商业语境里，它对应的就是“做难而正确的事”。</p><p><strong>“宽门好进，越走越挤；窄门难进，越走越宽”。 今天的检验检测行业，表面上的宽门——那些看似市场巨大的赛道，往往面对着更惨烈的竞争。 <strong>而真正能构建长期壁垒、通向广阔未来的，恰恰是一些被认为艰难、不被看好未来发展的</strong><strong>“窄门”。</strong></strong></p><p>2026年，美信检测正式启动品牌焕新计划，把“工业医院”从内部沟通工具确立为对外服务定位，并以“美信工业医院，赋能高端制造业高质量发展”作为新的品牌表述；同期，西安子公司建成投产，面向AI算力硬件的智算<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>在深圳落地。</p><p>值此时机，笔者试图<a href="https://m.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>的，正是杨振英如何用14年，把一扇“窄门”，走成通往高端制造的“宽门”。</p><p><strong>从“诊所”到“工业医院”的14年：把“窄门”做成护城河</strong></p><p>在国内失效分析领域，美信检测的服务已覆盖航空航天、汽车电子、半导体、<a href="https://www.elecfans.com/soft/data/39-96/" target="_blank"><u>消费电子</u></a>和AI服务器、先进设备等行业的客户。随着高端制造业对可靠性要求提高，当年那个少有人做的冷门切口，如今已连接起这些对品质最敏感的产业。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5A/wKgzfmsRPACAcGw2AATia9N96Kg360.png" alt="QQ截图20261203175230.png"/></p><p>但把时间拨回14年前，这样的局面并不在杨振英的设想里。</p><p>2012年，“大众创业、万众创新”的氛围正浓，杨振英决定开启自己的创业之路。</p><p>创业之初，他并没有宏大的商业蓝图，只是选了一个当时并不算热门，但对他来说却足够熟悉的领域——失效分析。</p><p>“我从毕业就一直从事着失效分析相关工作，这个领域我最熟悉。”杨振英说，那时候，整个失效分析行业的发展还并不明朗，但也已经有了一定的市场需求和未来前景。早期的美信检测更像一间专科诊所，核心能力就是“看病治病”，帮助客户定位失效机理，解决产品故障。</p><p>但在当时，这是一个典型的“窄门”：彼时国内做材料失效分析的服务机构寥寥无几，市场规模也有限，投入大、产出慢。更棘手的是人才——国内高校没有对口学科，所有专家、<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>都要从零培养，周期漫长。</p><p>“客户的产品遇到问题，总得有人告诉他问题出在哪、为什么、怎么改。对我来说，我就想把擅长的事情一直做下去，这一点，我从没动摇过。”</p><p>对一家创业公司来说，长期往一个看不到短期回报的方向投入，账其实是不划算的，甚至可能拖累发展，美信检测也确实为此吃过苦头。但回报来的时候，方式也很特别——不是订单量级的暴涨，而是客户的“认可”。</p><p>随着国内高端制造业崛起，新能源、半导体、<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>硬件等产业飞速迭代，产品的可靠性问题日益凸显，失效分析与可靠性验证的市场需求持续释放。美信检测也一步步把失效分析打磨成企业对外最鲜明的业务名片，众多头部客户，都是通过失效分析建立最初合作，后续进一步延伸至其他的测试、咨询、解决方案等各类业务。</p><p>近两年，美信检测先后获得多家大型主机厂和新锐主机厂的认可，切入点依然是失效分析能力。杨振英坦言，在传统的通用测试能力上，美信检测拼不过能力更全的大机构；但在失效分析这个点上，14年的深耕和积累，让美信检测有了别人替代不了的价值。</p><p>杨振英说，随着产品的智能化、小型化程度越高，失效问题就越多、越新。一个<a href="https://www.hqchip.com/ic/0" target="_blank"><u>元器件</u></a>在使用中烧毁或短路，可能直接影响一辆车、一架飞机的控制。面对这样的难题，客户要的不是一份报告，而是快速定位失效点、诊断原因、给出改善路径。这正是美信检测的强项。<strong><strong>“你的能力到了一定阶段，自然而然就成了护城河，成为你和更多客户建立合作的桥梁。”</strong></strong></p><p>今天，越来越多头部客户是带着失效分析的问题找到美信检测的。“14年就做了这一件事，客户遇到难题时愿意想到我们，这就够了。”杨振英说。</p><p><strong><strong>真正稀缺的从来不是机会，是敢在一件事上熬</strong></strong>14年的定力。这种坚持，后来长成了“工业医院”的雏形。<br/><strong>两大能力底座，撑起</strong><strong>“工业医院”三大服务板块</strong></p><p>聊到“工业医院”的核心竞争力时，有一个细节值得记录。</p><p>当笔者把失效分析理解为美信检测的“技术底座”时，杨振英立刻叫停并纠正了这一说法。</p><p>“<strong><strong>失效分析是美信检测的核心竞争力，没错，但它并不是我的底座。美信检测的技术底座其实是两个——材料科学工程，和可靠性工程。”在说这句话时，杨振英一脸严肃。</strong></strong></p><p>这不是咬文嚼字。在美信<strong><strong>检测</strong></strong>的技术体系中，材料科学工程和可靠性工程是两大基础，失效分析则是依托这两大技术所形成的服务内容。失效分析是医院的“重点科室”，但支撑这间医院运转的，是更底层的材料与可靠性工程能力。</p><p>正是依托两大技术底座，美信检测逐步搭建起完整的“工业医院”服务体系，为客户提供材料与可靠性测试，失效分析与技术咨询服务，可靠性评价、寿命预测、国产化材料验证等三大服务板块。</p><p>从最初的“看病治病”单点突破，到补齐“检验检查”，再延伸到“预防保健”，美信检测的三大服务板块，就此成型。</p><p>“我们很多重要客户，都是先通过技术咨询、失效分析建立起合作，进而再往测试上去走的。”杨振英说，这也是美信检测最想成为的样子——一家能为客户出诊断方案的技术咨询公司，像医院给病人问诊那样。杨振英很清楚这条路有多难，“但我们还是想要往这个方向奔一奔。”</p><p>也是这样的愿景，让“工业医院”这个概念替代了“失效分析”，成为美信检测品牌焕新的新名片。</p><p>有意思的是，“工业医院”这个概念，最初只是一个沟通工具。</p><p>失效分析这门生意，天然带着点“不受欢迎”的属性——客户需要的时候，一般都是产品出了问题。杨振英发现，直接推销“失效分析”，不如为客户构建一个场景，让客户更容易理解这项服务。</p><p>“摸索了几年后发现，我们的服务其实更像医院：既有检验检查，也有住院看病，同时还能预防保健。”</p><p>这个比方一确定，美信检测的业务版图就一下子清晰了：材料各学科门类的测试能力，对应医院为患者做检查；帮客户找失效原因、给出改善方案，就像医生给病人出治病方案；而产品品质要求越来越高之后，大量的国产化材料替代验证、可靠性评价、寿命预测，就像给健康人做预防保健。</p><p>于是，一句口号定了下来：“美信工业医院，赋能高端制造业高质量发展。公司的愿景也更新为：赋能智造，打造一流工业医院。</p><p>从让客户听懂，到成为公司的自我定位，这个概念的延续，成为美信检测14年发展的缩影—— <strong><strong>把难事做深，</strong></strong><strong><strong>并找到了属于它的表达方式。</strong></strong></p><p><strong><strong>一次急刹车，和医院体系的“信任三角</strong></strong> ”</p><p>不过，医院就要有医院的底线。经营节奏一旦冒进，“医院”为了业绩妥协标准，必然会消解赖以生存的“来自患者的信任”。这一点，美信检测有过教训。</p><p>2016年，美信检测挂牌新三板。这步棋最初的目的很直接：让当时还稍显默默无闻的美信检测更容易被记住，同时让公司经营走向规范，让员工和股东更放心。</p><p>“但挂牌以后，公司有点飘了。”杨振英说，2016年至2018年，美信检测加快能力建设、加大人员投入、布局更多网点，现金流持续承压，到2018年底，公司出现亏损。“这是美信检测自成立后，唯一的亏损年。这件事给我敲了个大警钟。”</p><p>“2019年我们就做了相应调整，可以说是踩了一个急刹车。”戏剧性的是，2019年一整年，美信检测在没有大投入、没有人员扩张的情况下，营收却在往上走，很快跳出了亏损圈。</p><p>这让杨振英看清了一件事： <strong>诊断能力、案例积累、专家团队、客户信任，没有一样是靠烧钱速成的。经营节奏一旦冒进，企业就容易为了业绩而妥协标准</strong><strong>——这恰恰是杨振英绝对不能接受的。</strong></p><p>“这和医院救死扶伤的底线逻辑，是完全相通的。”</p><p>底线立住了，还得保证自己能活下去、活得好。</p><p>检测行业有一个绕不开的特点：订单小、客户散、单一大客户依赖少，低价内卷几乎是行业绕不开的常态。</p><p>但美信检测形成了自己的应对思路：在能体现技术价值的项目上，用合理的价格接订单；在需要做竞争的项目上，用经营和成本控制水平实现盈利。但有一件事不能碰——绝不以牺牲数据质量和公正性换取订单。</p><p>硬实力之外，杨振英把美信检测最核心的软实力，归结为一个词——信任。</p><p>“第三方机构最重要的作用就是传递信任。”杨振英反复强调这句话。他说，“工业医院”带给客户的价值，不只是出具一张检测报告，而是完整的检验检测、故障诊断、前置风险预防的全链条服务。公信力无法一夜打造，它来自每一次测试、每一起案例诊断，每一次可靠交付慢慢积累而来。</p><p><strong>客户的信任又从哪里来？杨振英给出了他心里的</strong><strong>“信任三角”——专家、品牌和病例库。</strong></p><p>杨振英介绍，由于国内高校没有失效分析相关专业，美信检测的专家团队全部依靠内部长期培养，覆盖金属、高分子、电子工艺、<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>电子元器件</u></a>等领域的工程师，是企业最核心的资产。</p><p>杨振英说，第三方检测最重要的软实力就是品牌。品牌<a href="https://m.hqchip.com/gongsi.html" target="_blank"><u>知名</u></a>度、品牌话语权，决定你在行业中的地位。美信检测14年来非常注重知识产权积累，包括标准、专利、商标，也包括人才培养。这些都是品牌支撑。</p><p>同时，美信检测还在搭建“智慧诊库”，基于多年来形成的失效分析案例，结合AI为检测、分析专家提供诊断方案辅助。“这相当于建立了一个失效分析领域的‘病理库’，所有历史案例都在这里集成、提炼，为客户提供更快速、更高效的诊断。”</p><p>这种信任，还体现在美信检测的管理上。“美信检测的管理向来遵循‘充分讨论，慎重决策’的议事原则。”杨振英介绍，团队能包容不同观点，目标一致，推动事情往前走。</p><p>医院最值钱的不是设备，是医生、病例和口碑。<strong><strong>报告会过期，但信任会复利。美信检测最深的护城河，是专家、案例、品牌共同沉淀下来的信任。</strong></strong></p><p><strong>先有</strong><strong>“病症”，再建“诊室”，定力之上，顺势而为</strong></p><p>定力不等于固步自封。美信检测的发展，有一条清晰的原则：<strong>需求先行，顺势而为。</strong></p><p>杨振英说，美信检测不会为了做规模而新增服务项目或开设新网点，一定是先有了客户真实的“病症”，再根据需要去配置相应的“诊室”。用他的话说，“这是老医院开新科室——变的是专科，不变的是可靠性底座。”</p><p>在国内网络布局上，美信检测建立了深圳、苏州、西安三个实验基地，相当于“综合三甲医院”，同时具备检验检测、失效分析与解决方案能力。不同基地也结合区域产业特色打造差异化能力：深圳以材料检测与分析为主，新成立的智算中心就落地在此，切入AI硬件最前沿的需求；苏州以可靠性为主，重点服务华东地区的汽车、新能源与电子信息客户；已建成投产的西安子公司则偏重金属材料、覆盖复合材料，面向西北地区的军工与航空客户。</p><p>顺着产业走，事业部也随之生长：电子事业部、半导体事业部、航空事业部、汽车事业部，以及面向AI算力硬件新成立的智算中心，一个一个，稳步建设起来。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5A/wKgzfmsRPEOAc46IAAFnHmIAq7w691.png" alt="QQ截图20261203175339.png"/></p><p><strong>面向海外市场，美信检测也没有另设一套节奏：跟着客户的实际需求走，不单独设定拓展速度。</strong></p><p>目前，美信检测的服务覆盖半导体、新能源、AI算力等这些几乎是当前最热的赛道，但杨振英反复强调着一个前提：不是因为热才做，而是因为这里有美信检测擅长解决的需求。</p><p>别人是“先建点、再找客户”，美信检测是“客户在哪，‘诊室’才开到哪”。这种看似被动的扩张，恰恰是最稳妥的走法。</p><p><strong>路越走越宽，但具体到每个赛道，美信检测的切口又都</strong><strong>“窄”得很精准：</strong></p><p>在智算中心领域，不做服务器所有的检测分析需求，只切入服务器液冷；在<a href="https://www.elecfans.com/v/tag/123/" target="_blank"><u>集成电路</u></a>领域，只聚焦应用端提供服务；在新能源领域，不做电池充放电检测，只做电池材料及电池配套水冷板的检测分析验证。</p><p>“一个企业的能力资源是有限的。我们进入一个领域，需要结合实际，找到擅长的领域和方向去发展，然后进行饱和式投入，把这个点站住。”</p><p>这种克制，来自对自身定位的清醒。美信检测服务的对象是高端制造业，客户群体相对优质，且对品质高度敏感。<strong><strong>饱和投入一个窄切口，比撒网式布局更容易形成话语权。看得准、扎得深，比铺得开更重要。</strong></strong></p><p>稳健不等于慢。事实上，近几年美信检测明显提速了。</p><p>杨振英介绍，现在公司每年的能力建设投入都比往年大不少，企业增速也明显高于过去。“看到机会了，就得跟得上机会。”</p><p>今年正值美信检测品牌焕新，这背后，是美信检测对下一阶段的判断。“我们不止回望来路，更着眼长远未来。”杨振英说。</p><p>谈到美信检测未来“新科室”的方向，杨振英说，目前还没有确定，但一定会紧扣国家战略与产业升级的脉动，顺势而为，量力而行。“在充满不确定性的产业周期中，美信检测希望做高端制造业确定的质量供给者。”</p><p>“过去这些年，我解决了美信检测的生存问题——我活下来了，我小有规模。但如何成为一家比较有体量的公司，这是摆在我面前的挑战。”杨振英说，在有限的资源下，要想与体量更大的同行同场竞争，唯有更专注、更快地成长。</p><p>“如果停在这里，很快就被别人超越了。”</p><p>但当聊起未来5到10年的具体规划，他的期待仍然只有四个字：持续稳健。“美信检测的风险抵抗能力还是有限，我们的经营仍然需要如履薄冰。每一年做战略规划的时候，我其实都挺忐忑的，但走着走着发现好像也还行。”</p><p><strong><strong>不冒进，不缺席，也</strong></strong><strong><strong>不被风口带偏。</strong></strong><strong><strong>这是稳健与保守之间那条最难拿捏的线。</strong></strong></p><p><strong>行稳致远：做高端制造的质量</strong><strong>“守望者”</strong></p><p>采访尾声，话题又回到了“讲故事”。</p><p>杨振英说，自己确实不擅长，“讲故事总得先考虑讲给谁听吧——讲给员工，讲公司的发展历程就够了；至于讲给投资人，我们当下更看重实实在在的业绩。”</p><p>“我们选择葆有本真，专注做事，不为外在修饰消耗自己。”杨振英说。对美信检测而言，把做过的事讲清楚，与把事做实并不矛盾，企业的重心始终在这里。</p><p>杨振英说，美信检测的使命是“用科技提升品质，为美好生活传递信任”。价值观是“诚信、专业、服务、团队、共赢”，这两个内容，从美信检测成立至今都没有改变过。“检验检测这个行业，有很多同行都是百年企业，这才是我们的追求。”</p><p>这是两个小时的访谈中，杨振英少有地表达出他的期待。</p><p><strong>回到开篇那个问题：这家公司14年，到底做对了什么？答案朴素得让人意外——它只是没有在任何一个年份，离开当初那道窄门。</strong></p><p>当年这不是一条热闹的路，甚至不是一条被看好的路。但杨振英让美信检测成为了这道窄门的“守望者”，守住了严谨、公正，和不为业绩妥协标准的底线。</p><p>在所有人都急着奔向风口的时候，总得有人守在原地，替中国制造把着质量那道门。14年前，杨振英守的是一扇无人问津的窄门；如今这扇门已被推成宽门。</p><p>“守望者”相信的东西，时间会替他兑现。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5A/wKgzfmsRPISAEhd1AAjTpMhG6Xk835.png" alt="QQ截图20261203175444.png"/></p><p><strong><strong>关于美信检测</strong></strong></p><p>美信检测是一家基于材料科学工程和可靠性工程打造工业医院服务模式，面向高端制造业提供检验检测、技术咨询和解决方案服务的第三方实验室，服务行业涉及电子制造、汽车电子、半导体、AI服务器和航空航天材料等领域。公司于2015年12月在新三板挂牌，股票代码：835052。</p><p>美信检测在深圳、苏州、西安、上海、成都等多地均建有实验基地，设立了多学科检测和分析实验室。公司借助科学的检测分析标准和方法、依托专业的工程技术人员和精密的仪器设备，帮助客户解决在产品研发、生产、贸易等多环节遇到的各种与品质相关的问题。</p></div>]]></description></item><item>    <title><![CDATA[海康威视亮相第八届浙江国际交通产业博览会]]></title>    <link>https://www.elecfans.com/d/9002812.html</link>    <guid>https://www.elecfans.com/d/9002812.html</guid>    <pubDate>2026-12-03 17:58:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	12月3日，第八届浙江国际交通产业博览会在杭州大会展<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>正式开幕。作为博览会“<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>+交通运输馆”馆长单位，<a href="https://www.elecfans.com/tags/海康威视/" target="_blank"><u>海康威视</u></a>携全栈数智交通解决方案与技术成果参展。</p>
-<p style="text-indent:2em;">
-	展会期间，交通运输部原总工蒋千、江苏省综合交通运输学会理事长史和平、浙江省交通运输厅厅长徐张艳等一行到访海康威视展区，海康威视副总裁、浙江业务中心总裁陈继国重点介绍了海康观澜大模型技术体系，以及大模型在交通领域的数智成果，同时分享了观澜编码、交通大模型产品、低空<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>感知、<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>等产品的落地成果。</p>
-<p style="text-indent:2em;">
-	供需对接发声解码智能交通产业升级新方案</p>
-<p style="text-indent:2em;">
-	展会期间，海康威视受邀参加“<a href="https://m.elecfans.com/v/tag/293/" target="_blank"><u>新能源</u></a>重卡供需对接会”，由海康威视潘媛媛带来《海康威视重卡停充运营一体化方案》主题演讲，围绕重卡充电市场选址、配置、运维、车位占用、安全等运营管理的现实痛点，介绍海康威视停充一体化运营的探索与实践。</p>
-<p style="text-indent:2em;">
-	数智产品吸睛沉浸式体验智能交通前沿技术</p>
-<p style="text-indent:2em;">
-	在海康威视展台，一系列智能交通前沿技术与设备，成为“人工智能+交通运输”馆的人气焦点。</p>
-<p style="text-indent:2em;">
-	展台紧扣“人工智能+”主题，围绕“公路水路数智化提升、多式联运智能化、物联感知应用”三大主题布局，依托“海康观澜大模型”构建“多、快、准、省”的系统性优势，呈现大模型与交通行业融合的全链路解决方案。</p>
-<p style="text-indent:2em;">
-	公路水路板块，大模型感知能力融入前后端系统，展现从识别、巡查、处置的业务闭环能力；多式联运板块，深入运营管理与生产流程环节，通过打造“云边端”智算中枢，深化“人工智能+安全管控”，推动常态巡查、生产作业、运营管理向“全局智能”迈进；物联感知板块则深度展示海康威视在智能物联技术上的拓展创新，为交通行业筑牢技术根基。</p>
-<p style="text-indent:2em;">
-	针对公路水路、港口、低空、枢纽场站等不同场景的定制化解决方案，也吸引了大批行业客户驻足咨询。</p>
-<p style="text-indent:2em;">
-	未来，海康威视将继续秉持开放协作的理念，深化技术创新与行业融合，与生态伙伴携手共进，为构建安全、数智、绿色的现代综合交通体系注入新动能。</p>
-<p style="text-indent:2em;">
-	本次展会持续至12月5日，诚邀各位业界同仁莅临杭州大会展中心2号馆B7海康威视展区，面对面交流探讨，共话数智交通新机遇。</p>]]></description></item><item>    <title><![CDATA[“嘈杂可聊，随时打断”，拆解机器人语音交互技术，从干净拾音走向多模态融合]]></title>    <link>https://www.elecfans.com/d/9002818.html</link>    <guid>https://www.elecfans.com/d/9002818.html</guid>    <pubDate>2026-12-03 18:02:00</pubDate>    <description><![CDATA[<p>
-	随着人形<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>、商用服务机器人加速从实验室走向量产落地，自然流畅的语音交互已经成为机器人和人类沟通的核心入口。不同于<a href="https://www.elecfans.com/v/tag/663/" target="_blank"><u>智能家居</u></a>远场语音，机器人处于持续运动状态，<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>震动、环境混响、移动噪声、多声源干扰，对拾音阵列、回声消除、声源定位、低时延离线语音、连续对话、长时记忆提出更高要求。</p>
-<p>
-	当前行业普遍面临 “听得见但听不清、能识别但理解弱、联网交互时延高、本地端侧算力受限” 等量产痛点，语音链路从<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a> 麦克风、<a href="https://www.hqchip.com/app/1537" target="_blank"><u>音频</u></a><a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>、语音<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>芯片到大模型对话、多模态融合，涉及多个软硬件厂商协同。</p>
-<p>
-	11月11日，由<a href="https://www.hqchip.com/ask/" target="_blank"><u>华秋</u></a>智联倾力打造的产业直播栏目《芯灵硬见》，聚焦“从听清到听懂有多难？<a href="https://m.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>机器人语音交互全链路”这一主题，邀请来自<a href="https://www.elecfans.com/tags/英飞凌/" target="_blank"><u>英飞凌</u></a>、聆思科技、XMOS等技术专家们，围绕机器人语音交互系统展开，涉及机器人听觉硬件选型、声学<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>落地、端侧语音方案、大模型对话接入、噪声与振动抑制、量产良率与成本控制等核心议题，打通芯片、传感、算法、整机厂商之间的<a href="https://bbs.elecfans.com/zhuti_1183_1.html" target="_blank"><u>技术交流</u></a>，探讨下一代具身机器人语音交互的技术路线与产业化落地路径。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpSAKMeYAANl7r-mhiQ461.png" alt="wKgzfmr-vPSAbdA7ABcYaUx11Ek801.png"/></p>
-<p>
-	<strong>英飞凌陈智：MEMS麦克风是远场交互核心基石，高SNR和阵列一致性是重要基础</strong></p>
-<p>
-	在芯灵硬见的直播分享中，英飞凌科技消费、计算与通讯业务大中华区高级主任<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>陈智围绕机器人语音四大核心能力展开解读，将其概括为听得清、找得到、认得出、听得懂。其中，听得清对应声音检测与增强，找得到依托声源定位与 DOA 方向估计，认得出、听得懂偏向<a href="https://www.elecfans.com/tags/语音识别/" target="_blank"><u>语音识别</u></a>与语义理解。他强调，语音交互是一套完整音频系统工程，并非仅靠麦克风器件实现，听得清、找得到对麦克风阵列硬件依赖更强，需要器件、结构、算法与软件协同。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpWAY_kTAAMYmIDjeoA992.png" alt="wKgzfmr-vQSAUss6ABdmXCMhcCY195.png"/></p>
-<p>
-	声源定位是机器人实现定向交互的关键。通常需要至少两个麦克风才能基于声<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>到达时延完成 DOA 估计，依靠声程差、已知麦间距和声速推算声源角度。增加麦克风数量能够收窄波束主瓣、优化旁瓣抑制，但实际效果还受到阵列几何、麦间距、器件一致性和算法等因素影响。陈智明确指出，拾音效果并不随麦克风数量增加而线性提升。</p>
-<p>
-	麦克风是拾音链路的起点，相当于信号的 “守门员”，原始信号一旦受损，后端算法很难补救。他梳理了影响语音算法效果的五项麦克风关键器件指标：信噪比 SNR、AOP 与 THD、相位一致性、功耗、系统链路延迟。其中相位一致性是阵列 DOA 定位、波束成形的基础，一致性不足可能增加声源定位和波束成形的误差；同时要区分灵敏度与信噪比，信噪比代表器件本底噪声水平，会影响微弱和远场语音信号的采集质量，是远场拾音的关键。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpWAMfbFAAGlKwGOY30398.png" alt="wKgzfmr-vQ-ASoztABaDaAl7Zhw968.png"/></p>
-<p>
-	分享中他引入白噪声增益 WNG 这一关键权衡点。增加麦克风数量可以改善阵列的空间选择能力，但阵列设计还需要综合考虑白噪声增益（WNG）、阵列几何、器件一致性与算法鲁棒性，因此不能简单依靠增加麦克风数量改善系统性能。现场展示的对照实验显示，近距离场景下不同信噪比麦克风识别效果差距有限；随着拾音距离增加、信号衰减，高 SNR 麦克风的优势快速凸显。在低背景噪声条件下，不同 SNR 麦克风方案的 DER 差异较小；在噪声测试条件下，72 dB SNR 麦克风表现出更低的 Diarization Error Ra<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>（DER），体现了高 SNR 前端在复杂声学环境中的潜在优势。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpaANqPeAAMnZhzUzZ8174.png" alt="wKgzfmr-vR2Ad3uOABcFf0QbIJ8493.png"/></p>
-<p>
-	面向机器人复杂的感知与交互需求，陈智还介绍了多<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>融合思路。英飞凌现场展示的机器人 Demo 将 XENSIV™ MEMS 麦克风与其他感知能力结合，通过声音方向与人体存在、方位等多源感知信息，为机器人定位交互对象提供更多维度的输入，探索更加自然的人机交互体验。多传感器融合同时对系统同步和感知信息协同提出了更高要求。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpeAYxU0AAOwSxyUgcw174.png" alt="wKgzfmr-vSiAG8cuABcsjgXfJKA280.png"/></p>
-<p>
-	针对机器人市场需求，英飞凌还介绍了新一代高性能 MEMS 麦克风相关技术和产品方向，采用密封双振膜 MEMS 技术与全新 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>ASIC</u></a>，适配人形机器人、<a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>等对语音性能要求严苛的场景。在 SNR、AOP、相位一致性、功耗和尺寸等指标之间进行综合设计，匹配机器人远场、嘈杂、持续上电的拾音场景，为机器人语音交互提供底层硬件支撑。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpeAEFiAAAK46b3cMAQ912.png" alt="wKgzfWr-vTOAY6ptABcETPafGpw121.png"/></p>
-<p>
-	<strong>聆思科技张毅：芯片算法深度<a href="https://www.elecfans.com/tags/耦合/" target="_blank"><u>耦合</u></a>，端云一体赋能家庭机器人 AI 交互</strong></p>
-<p>
-	聆思科技端侧语音交互产品与解决方案负责人张毅在分享中介绍，公司坚持芯片、算法、方案三位一体布局，聚焦智能终端 AI SoC，通过自研NPU与AI算法深度耦合，搭配配套开发工具平台，从底层协同优化，实现端侧 AI 更低功耗、更好效果，并以端云一体架构平衡交互体验与落地成本，致力于让机器能听会说、理解思考。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpiAVnb1AALsPm-Dl9s203.png" alt="wKgzfmr-vT-AavOhABdzYfhEc4A599.png"/></p>
-<p>
-	面向机器人市场，聆思拥有完整产品矩阵。其中，Venus A 系列定位中高端多模态交互；Ma<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a> 系列主打纯离线低功耗、极致成本场景；ARCS 六合一高集成芯片集成 WiFi6、<a href="https://www.elecfans.com/tags/蓝牙/" target="_blank"><u>蓝牙</u></a>与 AI 算力，单芯片承载主控、无线、语音、驱屏显示；Vega 系列面向蓝牙语音遥控器。同时在研 “玲珑” 端侧大模型芯片，单颗支持 3B~13B 大模型，双芯片级联可支持 27B ，典型功耗仅 5~15W，瞄准高性能低成本的端侧大模型需求。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpmAdgN5AAIrLO4rA98457.png" alt="wKgzfWr-vUqABWxOABbxcuJ-ivY148.png"/></p>
-<p>
-	张毅认为家庭是机器人规模化落地的核心场景，语音则是交互入口。聆思方案的核心特点是端侧筑牢交互底座，芯片固化 100 余种本地 AI 算法，覆盖语音、音频、视觉，兼容单麦、双麦、多<a href="https://www.hqchip.com/app/1093" target="_blank"><u>环形</u></a>麦阵列，离线唤醒、声源定位、回声消除、方言识别、分布式就近唤醒等能力均可本地独立运行，弱网、断网环境下稳定响应，同时保护用户隐私。云端承担高阶能力，大模型 Agent、声纹识别、超拟人 TTS、音色克隆等能力为交互升维，全链路自研打通，减少多方对接带来的体验损耗。</p>
-<p>
-	家居环境噪声是语音交互的一大痛点，聆思针对性开发高噪识别方案，在背景人声持续干扰下，仍可稳定连续对话，无需反复唤醒。方案支持免注册声纹识别，区分老人、成人、儿童，实现千人千面服务；仅需 3 秒语音样本即可完成音色克隆，是陪护类机器人差异化亮点，同时支持九种以上方言识别，适配更广市场。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpmAOkjBAAOaQx2fs_w321.png" alt="wKgzfmr-vVaAIqsAABdMZd9GfsA547.png"/></p>
-<p>
-	在下一代机器人交互方向上，聆思主推语音、视觉、动作融合的多模态方案，交互逻辑从被动接收指令转向主动感知。输入端融合语音与视觉，识别表情、感知情绪；输出端联动语音、动作、微表情，提升拟人感。依托大模型语义框架，机器人可理解口语化表达、拆解复合指令，还能一句话触发跨设备联动，化身家庭智能中枢。张毅提出，主动智能将是未来核心竞争力，通过音频、视觉、人体存在等多传感器全维感知，结合大模型推演预判需求，由 AI Agent 自主调度，实现主动看护与环境调节。</p>
-<p>
-	语音交互 “听” 与 “说” 同等重要，聆思大模型驱动的超拟人 TTS 可还原呼吸、停顿等口语细节，风格丰富，大幅提升陪伴质感。为降低开发门槛，聆思配套覆盖原型验证、调试、量产的全链路工具链，同时提供声学工程支持，协助客户完成麦克风布局、声腔、减震降噪等结构优化。聆思Arcs mini 视觉语音开发套件集成语音、图像、联网、显示能力，开箱接入大模型，方便客户快速验证方案。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpqALv1SAAMf5DRA5Fs225.png" alt="wKgzfmr-vWGAFtwsABehnGbHyUw277.png"/></p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpuAVPo6AAQISvmSaxw964.png" alt="wKgzfWr-vWuAYkx5ABbxcvICaXw745.png"/></p>
-<p>
-	针对行业关心的离在线切换、隐私、插话打断等问题，张毅介绍，基础语音能力全部下沉端侧，高频指令离线兜底，系统并行比对两路结果，网络异常自动切离线，保障交互连续；声纹区分在线、离线两条路线，离线方案特征数据不出本地；插话打断功能可灵活配置，厂商按需开启或关闭，适配不同产品定位。</p>
-<p>
-	<strong>XMOS牟涛：自研语音前端处理架构兼顾灵活与低延时，助力国内语音方案出海</strong></p>
-<p>
-	XMOS<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>亚太地区市场及销售负责人牟涛在技术分享中表示，XMOS近年持续加大国内资源投入，依托自研语音处理方案，把海外落地经验带给本土<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>，赋能国内企业语音产品出海。在音频领域，XMOS的目标之一是提供一个高性能、低延迟和可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a>的数字前端，把在各种环境中目标声源的声音进行分离和还原，并及时提供给下一级的应用或者AI计算；其核心差异化在于自研 XCORE架构，不同于传统的<a href="https://www.hqchip.com/app/1378" target="_blank"><u>ARM</u></a>或DSP架构，该架构兼具 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>FPGA</u></a> 的灵活可编程能力与 DSP、<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a> 的实时处理能力，适配多样化麦克风阵列，同时依靠多核多线程带来纳秒级端到端延时，保障降噪、波束成形等语音链路实时处理。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpyARgY_AALvXEn3QyM198.png" alt="wKgzfWr-vXeAQkm7ABdZYy4SogE188.png"/></p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpyAOngpAAP5S4qCQKk421.png" alt="wKgzfWr-vYCAP2SWABe0Vu4CubA562.png"/></p>
-<p>
-	牟涛分析在人机语音交互的声学方面，普遍存在回声干扰、空间混响、持续背景噪声以及能量集中的点噪声，这些问题在居家、户外、会议室等非可控环境中极易造成拾音失效。面向语音赛道，XMOS 搭建了完整产品矩阵，包含 XCORE®-VOICE、XVF3610、XVF3620、XVF3800 四大方案，覆盖不同麦克风数量与应用场景。其中 XCORE-VOICE是开放的基础平台，大部分代码对外开放，提供 <a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K 与 A<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a> <a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，支持第三方算法插件化接入，可灵活集成离线语音、AI 降噪、声音检测模块，XMOS 也和海内外算法厂商深度合作，方便客户打造差异化语音方案。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp2ANn5iAAMlHMzQxuQ491.png" alt="wKgzfWr-vYuACJjiABe0Vu_6DdE348.png"/></p>
-<p>
-	XVF3620 是面向户外对讲场景的量产方案，主打快速自适应 AEC 回声消除与 AI 降噪，适配 IP 摄像头、可视门铃、楼宇对讲等产品。它内置 AEC、AI 降噪、AGC 自动增益控制，配套丰富外设接口，定位为语音前处理芯片，不跑大模型，专注净化原始音频，输出干净语音信号给到后端 SoC 或云端做识别理解。现场演示显示，方案对风声、车流、键盘敲击、狗叫等噪声抑制效果突出；同时 XMOS 配套调试工具，支持客户按需调节降噪强度，规避降噪过度带来的人声失真问题。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPp2ANOtDAAR36CVPaCY522.png" alt="wKgzfWr-vZWAD83QABIsBNA7LJg976.png"/></p>
-<p>
-	四麦方案 XVF3800 则是机器人、会议设备的主力型号，可满足 Zoom、Te<a href="https://www.elecfans.com/tags/ams/" target="_blank"><u>ams</u></a> <a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>，还能向客户提供预测试报告，通过降低认证落地难度来加快客户的设计进入全球中高端音频应用市场。该方案搭载三路动态波束，一路快速侦测波束锁定 DOA 声源方向，两路慢速波束持续定向增强人声，内置 AEC、DOA 声源定位、降噪能力。XMOS的技术已在 CES 2026展<a href="https://www.elecfans.com/tags/英伟达/" target="_blank"><u>英伟达</u></a>重点展示的 Re<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</u></a>hy Mini 人形机器人上落地，其中搭配了英飞凌 MEMS 麦克风阵列，同时采用XMOS音频方案的不少国内出海机器人项目已经批量出货。整体来看，XVF3610、XVF3620 为两麦方案，XVF3800 主打四麦远场拾音，XCORE-VOICE面向需要深度二次开发的场景。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp6ALSU8AAL9PEtKkE0680.png" alt="wKgzfmr-vaCAQX-rABe0VsB2V0o946.png"/></p>
-<p>
-	牟涛重点强调 XMOS 平台化的价值，方案支持 2 麦、4 麦、8 麦乃至 32 麦阵列，统一架构可跨产品线复用，帮助客户降低研发、维护和认证成本。以欧洲远程医疗客户为例，其在语音网关、可视门铃、健康监测设备上统一采用 XMOS 方案。针对机器人、机器狗、工业检测场景，XMOS 已有多个落地案例。他同时提到，信噪比是系统指标，和麦克风选型、算法协同强相关；XMOS暂不自研声纹算法，当前声纹能力大多部署在云端，也有合作伙伴正在开展移植适配。整套方案以语音前处理为核心，凭借架构灵活性、低延时和成熟量产经验，为国内厂商出海提供稳定可靠的声学底座。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp6AKHBaAAJqQq1bR4Q113.png" alt="wKgzfWr-vayALt_0ABe0VvGWkDE616.png"/></p>
-<p>
-	<strong>圆桌思辨：具身智能迈向自然语言交互的破局之路</strong></p>
-<p>
-	圆桌讨论环节，由华秋开源硬件社区资深分析师黄晶晶主持，英飞凌陈智、聆思科技张毅、XMOS牟涛围绕具身智能自然语言交互展开三个主题思辨，回绕麦克风阵列选型、行业护城河、技术演进路线进行了深入的讨论。</p>
-<p>
-	针对 MEMS 麦克风阵列选型，嘉宾一致认为不存在统一标准答案，不能盲目堆麦数。陈智提出机器人场景碎片化，人形机器人尚处早期，主流多从四麦起步，八麦有多种布局方案，路线仍待市场验证。张毅按照产品分层给出选型建议，玩具可用单麦、扫地机适配两至四麦，高端服务机器人可采用四麦、六麦甚至八麦。牟涛也表示语音方案受声学结构、器件、环境影响大，需要先明确产品定位，再匹配阵列与算法。核心原则是场景定义需求，平衡成本、结构与性能。</p>
-<p>
-	在行业护城河议题上，嘉宾判断语音交互已经从加分项逐步转为基础门槛，单点能力很难拉开长期差距。张毅提出差异化机会在于优化多方言、老人与儿童等特殊人群的识别体验。陈智强调语音是系统性工程，壁垒来自前端传感器、声学结构、降噪算法、端云协同的全链路配合，以及海量真实场景的数据积累。牟涛则认为短期声学、声腔设计是容易被忽视的短板，长期竞争落在多传感器融合，重点是建立传感器优先级和数据互补机制，而非简单叠加硬件。</p>
-<p>
-	面向拟人化自然交互的演进路径，嘉宾们趋向 “短期夯实前端感知，长期走向多模态融合” 的共识。牟涛提出，硬件底座要具备丰富外设接口，依靠轻量化语音前处理分担主 SoC 算力，持续优化功耗。张毅补充，除降噪、口音识别外，唇形、视觉联动可以在嘈杂环境锁定交互对象，同时行业需要持续平衡端侧算力与功耗。陈智强调，高质量的前端音频采集是后续语音与音频算法取得良好效果的重要基础，声学设计、阵列调优需要按场景定制。</p>
-<p>
-	整体来看，麦克风阵列选型以场景为先，语音交互的短期重点是做好前端拾音与声学工程，长期则依靠语音、视觉、动作等多模态协同，一步步贴近人类无感自然交互。</p>]]></description></item><item>    <title><![CDATA[SRAM存算一体+HBF+3D DRAM，开辟存储算力新范式]]></title>    <link>https://www.elecfans.com/d/9002834.html</link>    <guid>https://www.elecfans.com/d/9002834.html</guid>    <pubDate>2026-12-03 18:08:00</pubDate>    <description><![CDATA[<p>
-	存算一体芯片被视作下一代芯片架构的核心方向之一，它打破存储与计算分离的传统设计，将运算单元与存储阵列紧密<a href="https://www.elecfans.com/tags/耦合/" target="_blank"><u>耦合</u></a>，实现数据原位计算，大幅削减数据搬运带来的功耗与延迟，在能效比上具备显著优势。面向大模型云端/端侧推理、边缘智能、<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>融合、<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>oT等场景，存算一体芯片能够适配低功耗、高实时性的算力需求，有效解决大模型落地的难题。</p>
-<p>
-	11月12日，由<a href="https://www.hqchip.com/ask/" target="_blank"><u>华秋</u></a>智联倾力打造的产业直播栏目《芯灵硬见》，聚焦“算力新动能，存算一体从架构创新到规模化落地”这一主题，针对存算一体技术底层、实现路线、产业化进展与行业痛点，有幸邀请到九天睿芯、晶山微电子的技术专家们，一同探讨架构创新的价值，客观分析技术红利、落地门槛与未来市场机会，共同把握高能效算力新机遇。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKaADKrxAANJP7i8SDo960.png" alt="wKgzfmsD1GuAafRwABcFf1AFwM8300.png"/></p>
-<p>
-	<strong>九天睿芯黄楚彬：MoE重构AI推理存储，S<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>存算+ HBF异构分层新路线</strong></p>
-<p>
-	在技术分享中，九天睿芯Al infra 经理黄楚彬从存储金字塔切入，剖析 MoE大模型给AI推理带来的底层架构变革。他提出，随着 MoE 模型快速迭代，AI 推理硬件的核心约束正从带宽转向存储容量，HBF、HBM 等高带宽存储迎来全新的发展逻辑。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKaAY3tTAAM3G_zu--Y086.png" alt="wKgzfWsD1HWACnpyABdmXL6sFAE517.png"/></p>
-<p>
-	“存储金字塔自上而下，速度越快、延迟越低，单位成本也就越高。” 黄楚彬介绍，<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>、SRAM、3D <a href="https://www.elecfans.com/tags/dram/" target="_blank"><u>DRAM</u></a>、HBM、HBF 分属不同层级，九天睿芯同步布局两条主线，一边深耕狭义 SRAM 存算，一边推进堆叠 DRAM 与 HBF 高带宽闪存的创新。在他看来，MoE 的爆发持续抬升算力容量比，AI 推理的核心矛盾转向大容量、高带宽的协同需求。</p>
-<p>
-	黄楚彬解释，MoE 架构实现了计算量与模型容量解耦，推理时路由仅激活少量专家，但全部专家权重都需要常驻存储，容量算力比持续走高，能不能在单卡、单机承载庞大专家池，已经成为新卡点。“Transformer 结构里，At<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>n<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>on 侧容量不会跟着专家规模线性增长，但 FFN 前馈层专家池的容量需求激增，这是 AI 推理重要的增量市场。” 他给出测算，DeepSeek V4 Pro 总参 1.6T、激活 49B，FFN 专家池就需要 800G 容量；Kimi K3 对应的专家池需求高达 1.4TB，依靠传统 HBM 承载，需要多张 <a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a> 卡才能放下。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKeAW15vAAKPlhjErzk845.png" alt="wKgzfmsD1H6AKW57ABfOVBmwsao995.png"/></p>
-<p>
-	针对Attention与FFN 差异化的负载特征，黄楚彬给出SRAM存算搭配HBF的异构分层方案。“堆叠 DRAM 承接带宽密集的Attention负载，HBF承载 FFN与MoE专家池。” 他表示，HBF 单堆容量可突破500GB，容量带宽比适配MoE长期读写工况，闪迪、海力士都在推进该路线，单颗最高容量可达512GB、带宽最高 3.0TB，依托UCIE协议互联，能够大幅降低大模型部署的集群复杂度。</p>
-<p>
-	同时 SRAM 存算还能缓解3D堆叠的发热痛点，堆叠 DRAM、NAND 在高温下误码率会快速恶化，85℃后报错明显；SRAM 存算可以降低计算功耗，进而减轻存储堆叠的热压力、延长存储寿命，这也是九天睿芯方案的差异化特点。整体路线上，九天睿芯采用多层级存算与近存融合架构，SRAM、DRAM、3D NAND 在同一体系内协同，覆盖数百亿到数千亿参数量模型的推理需求。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKiAbaqmAAK8ZymiRxo654.png" alt="wKgzfWsD1ImAYskpABfG9HUokf8771.png"/></p>
-<p>
-	黄楚彬介绍，自研 6T SRAM 数字存算架构可替代传统脉动阵列，兼容VLM、SGLang、PyTorch、ONNX、Triton 等主流框架。硬件形态上推出全 HBF 板卡，单卡最高容量 4TB，搭配 LP<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a> 存放热 KV，形成分层存储。这套方案定位不是替代<a href="https://www.elecfans.com/tags/英伟达/" target="_blank"><u>英伟达</u></a> GPU，而是与之协同，适配 Prefill 与 Decode 分离的 PD 推理模式，GPU 负责 Prefill 算力，HBF 板卡承接 Decode 侧专家权重，拓展单机模型承载上限。</p>
-<p>
-	“我们把堆叠 DRAM 和堆叠 HBF 放在同一张卡内做分工适配。” 黄楚彬解释，堆叠 DRAM 承接带宽密集的 Attention 负载，HBF 承载 FFN/MoE 专家池。HBF 单堆容量可突破 500GB，容量带宽比适配 MoE 长期读写工况，闪迪、海力士都在推进该路线，单颗最高容量可达 512GB、带宽最高 3.0TB，依托 UCIE 协议互联，能够大幅降低大模型部署的集群复杂度。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKiAJErDAAH65KiLSM0098.png" alt="wKgzfWsD1JOAQRWbABeTFOw7Vn8581.png"/></p>
-<p>
-	面对 HBF 读写不对称、时延抖动的行业疑问，黄楚彬称，方案通过 LPDDR 承载高频热 KV、片上 SRAM 缓存加软件调度补齐短板，HBF 采用 SLC 模式保障寿命。在量产层面，他区分了不同存算路线的瓶颈，SRAM 存算不受良率约束，当前行业规模化落地最大卡点是标准建设，不同介质、<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>方案繁杂，统一标准仍在早期建设阶段。九天睿芯这套架构覆盖云端、AIPC、AI <a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>、<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>等场景，目前已经与浪潮、美团、米哈游等伙伴开展合作，推进软硬一体推理一体机落地。</p>
-<p>
-	<strong>晶山微电子娄方超：Token经济时代，以存内计算技术构建高能效AI推理新范式</strong></p>
-<p>
-	在直播分享中，晶山微电子（上海）有限公司 创始人、董事长娄方超提出以存内计算构建AI 推理新范式。当前AI 产业正在从过去追逐 TOPS 指标的算力经济，转向 Token 经济，推理是产业落地的主战场，而持续暴涨的能耗，已经成为新的核心瓶颈。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKqAOlfDAALpss1zWro376.png" alt="wKgzfmsD1J6Ad6vpABb4gssv3SE080.png"/></p>
-<p>
-	“2025 年全球 AI 推理耗电量超过 180TW，已经超过上海全年用电量，推理能耗每年还会以 50% 至 100% 的速度快速攀升。”娄方超 用一组数据点明危机，电力供给约束正在限制算力<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>扩张，能不能绿色高效地生成 Token，决定 AI 产业长期发展上限。“这就像二十年前的移动互联网，大家按 KB 计量流量；未来用户使用 Token，会像今天用 移动流量套餐、用WiFi 一样，不用再在意 Token 成本。”</p>
-<p>
-	娄方超 梳理了 AI 推理硬件三代演进路线。第一代 GPU 通用性强、生态完善，但推理场景下大量<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>算力冗余，功耗和成本偏高；第二代 NPU、TPU 针对算子优化，可依旧是存算分离架构，超过 90% 功耗消耗在数据搬运上，能效天花板很难突破；以 CIM-LPU 为代表的SRAM存内计算，开启第三代推理方案，有望破解能效、成本、效率的不可能三角。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKqAZnqXAAK3JdVYVW8455.png" alt="wKgzfmsD1KmAfBJnABX6jatUx5s135.png"/></p>
-<p>
-	在他看来，SRAM 是适配存算推理的优质介质。“SRAM主频高、片上带宽巨大、擦写寿命几乎无上限，逻辑厂都可以量产，不需要特殊存储产线。”娄方超坦言，SRAM 短板是密度低于 DRAM，但它可以把 激活参数、KV Cache 这类热数据留在片上，搭配静态编译、Token 流式推理，从根源减少数据来回搬运。晶山微电子选择真正的存算融合，计算单元与存储单元深度融合，最大限度避免数据来回搬运。</p>
-<p>
-	娄方超介绍CIM+LPU+分层存储架构，以高能效SRAM存内计算架构为核心，开放接口兼容NAND、HBF、3D-DRAM 等多元存储介质，和国内存储厂商协同，适配多种模型规模，适应各类使用场景。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKuAY63cAARxkvKNtDI968.png" alt="wKgzfWsD1LWAMDyiABaWehkXFkA672.png"/></p>
-<p>
-	晶山微电子构建完整SRAM存算产品矩阵，覆盖端侧到云端Token工厂。CIM-LPU ULTRA算力高达2000-8000TOPS，支持多片级联的“Scale-up/Scale-down”结构，面向云算力、超节点、Token推理服务。MAX 系列面向 AI 手机、AIPC、机器人大脑，单片算力可达500TOPS，可单芯片运行中等参数量大模型；Turbo 系统主打高速<a href="https://www.elecfans.com/tags/机器视觉/" target="_blank"><u>机器视觉</u></a>、具身智能等低延时、强实时场景；Mini 系列面向<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>低功耗设备，支持<a href="https://m.hqchip.com/app/1525" target="_blank"><u>sub</u></a>-1TOPS算力场景。已经流片验证的Turbo01产品无需DRAM即可独立运行模型推理，在1TOPS@INT8 算力输出时全芯片功耗仅20毫瓦。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKuAQKsNAAKr8qPETSY639.png" alt="wKgzfmsD1MCAFU9JABgpQEacVlw523.png"/></p>
-<p>
-	“AI 的未来在推理，推理的未来在能效。”娄方超总结，晶山微电子坚持 “数据不动、计算动” 的思路，锚定高能效、低延迟、确定性推理赛道，聚焦具身智能、边端侧推理等Physical AI场景。在<a href="https://www.hqchip.com/ask/" target="_blank"><u>问答</u></a>环节他补充，编译器是AI推理算力落地的最大门槛，晶山微电子已经完成首版SRAM存内计算专用编译器开发，实现存算阵列的高效调度和算子编排，保障数据流运行确定性。目前相关产品已经进入客户验证阶段，明年将实现批量交付。</p>
-<p>
-	<strong>存算一体产业化拐点已至，端侧优先单点突破、长期多路线共存</strong></p>
-<p>
-	在本次直播圆桌思辨环节，九天睿芯黄楚彬、晶山微电子娄方超围绕存算一体产业化节奏、场景路径与行业定位展开深度探讨，两位嘉宾一致认为，存算一体拐点已经来临，将由边端侧率先落地，再逐步向云端延伸。</p>
-<p>
-	黄楚彬观察到，产业资本风向正在转变，资金逐步从对标通用 GPU 的路线，转向端侧 SRAM 存算一体赛道。在他看来，SRAM 搭配多层异构存储的方案拐点将近，这套架构可面向云、边、端做定制 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>ASIC</u></a> 适配，在能效、专用性、数据隐私上具备差异化优势。同时 Transformer 短期内不会迎来颠覆性变革，注意力机制仍是底层核心，也为 SRAM 存算核替代传统 Tensor、脉动阵列打开长期落地空间。</p>
-<p>
-	娄方超同样看好产业拐点的到来，他判断SRAM存内计算凭借高速、高能效的优势，非常适配从云到端的模型推理。他给出乐观预期，明年行业有望实现千万级端侧存算推理芯片批量出货，当终端客户切实感知到价值，才算真正迎来拐点。</p>
-<p>
-	针对商业化路径，嘉宾就 “单点突破还是直奔通用”发表看法。娄方超提出，存内计算应当先扎根单点场景，而非起步就追求通用。他透露，晶山微电子正与全球头部<a href="https://www.elecfans.com/soft/data/39-96/" target="_blank"><u>消费电子</u></a>客户合作多模态传感器融合项目，传统 <a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>、<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>、NPU 难以满足体验要求，SRAM 存算架构更适配；项目计划年底交付原理样机，验证通过后明年供货。单点场景跑通后沉淀共性需求，再向通用化演进，能大幅降低工具链与适配门槛。黄楚彬也表示，九天睿芯选择从云端超大MoE推理场景切入单点突破，持续打磨算子与编译器，再拓展应用边界。</p>
-<p>
-	对于长期定位，两位嘉宾均认为存内计算是现有算力的补充，短期难以替代GPU成为主流算力。黄楚彬提到，当前 Transformer 架构和非冯诺依曼存算架构并非天然契合，只有未来诞生适配存算融合的全新模型范式，存算一体才有望成为主流。娄方超补充，训练市场 GPU 格局稳固，存内计算的主战场在高效推理，目前更适合专用模型、短上下文搜索等场景，类似 Groq 搭配 GPU、PD 分离推理的协同模式会成为常态。两位嘉宾判断，硬件与模型协同演进，行业大概率长期保持多路线互补共存的格局。<br/>
-	</p>]]></description></item>  </channel></rss>
+	此系列适用于工业电源、<a href="https://www.elecfans.com/tags/逆变器/" target="_blank"><u>逆变器</u></a>、电力<a href="https://www.hqchip.com/app/1718" target="_blank"><u>转换器</u></a>、<a href="https://bbs.elecfans.com/group_756" target="_blank"><u>机器人</u></a>及 HVAC（暖通空调）设备等单相应用。此外，国巨集团亦推出 SCF-X / SCT-X 三相共模扼流圈系列，为三相工业<a href="https://www.elecfans.com/v/tag/4675/" target="_blank"><u>电力系统</u></a>提供更多元的 EMI 滤波解决方案，满足不同电力转换应用需求。</p>]]></description></item>  </channel></rss>
