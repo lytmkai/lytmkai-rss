@@ -1,4 +1,226 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[从 package-list 到 hook：RK3572 Ubuntu 26.04 接入 GNOME Wayland 的完整链路]]></title>    <link>https://www.elecfans.com/d/9002673.html</link>    <guid>https://www.elecfans.com/d/9002673.html</guid>    <pubDate>2026-12-03 16:14:00</pubDate>    <description><![CDATA[<p/><p style="text-align:center;"><img src="http://images.elecfans.net/uploads/20261203/968c6a12-eef1-11f1-80b8-92fbcf53809c.png" alt="968c6a12-eef1-11f1-80b8-92fbcf53809c.png"/></p><p style="text-align:justify;"><br/></p><p style="text-align:justify;">给开发板做人机交互<span style="color:rgb(58,64,52);">终端，命令行能跑起来只是第一步。客户看到的是开机后的图形界面：登录界面</span>要出现，输入账号密码后要能进桌面，应用窗口要能正常显示。</p><p style="text-align:justify;">只往系统里装一组 GNOME 软件包，往往到不了这一步。设备<span style="color:rgb(58,64,52);">节点权限、用户会话授权、Qt 与视频应用的显示变量、开机启动目标，任何</span>一处没接上，都会卡在某个环节。</p><p style="text-align:justify;">尤其是新版<span style="color:rgb(58,64,52);">GDM</span>使用动态 greeter 账号，提前给固定 gdm 账号加组，登录界面那一段仍然可能拿不到 <a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a> 权限。</p><p style="text-align:justify;">本文记<span style="color:rgb(58,64,52);">录EASY E<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>灵眸科技<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>在<u>RK</u></span><u>3572 开发板的 Ubuntu 26.04 系统中接入 GNOME + Wayland 桌</u><span style="color:rgb(58,64,52);"><u>面的完整流程</u>：从软</span>件包清单、板级 overlay，到 hook 配置与板端验证，按构建顺序逐步说明。</p><p style="margin-left:0px;">[ CON<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>NTS ]</p><p style="margin-left:0px;"><strong>[01]</strong></p><p style="margin-left:0px;"><strong>软件包清单与构建引用</strong></p><p style="margin-left:0px;"><strong>[02]</strong></p><p style="margin-left:0px;"><strong>udev uaccess 动态授权</strong></p><p style="margin-left:0px;"><strong>[03]</strong></p><p style="margin-left:0px;"><strong>hook 写入 rootfs 与板端验证</strong></p><p style="margin-left:0px;"><strong>[01]</strong></p><p style="margin-left:0px;">COMPONENTS</p><h3 style="margin-left:0px;"><strong>先认清几个名字：登录界面和桌面，是两段会话</strong></h3><p style="margin-left:0px;">GDM 管登录，GNOME Shell 管桌面，Wayland 负责两者与应用之间的窗口<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>。</p><p style="text-align:justify;">第一次接触这套桌面栈，可以先把<span style="color:rgb(34,42,24);"><strong>分工</strong></span>记清楚：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>名称</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>可以怎样理解</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GDM</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">管理登录界面，登录成功后启动用户桌面；Ubuntu 中的软件包叫 gdm3。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GNOME</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">整套桌面环境，包含桌面界面、设置<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>、文件管理器等。</td></tr><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GNOME Shell / Mutter</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">前者提供桌面界面，后者管理窗口、把画面组合起来。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">Wayland</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">应用与桌面合成器之间的通信协议，让应用提交窗口画面、接收输入。</td></tr></tbody></table><p style="text-align:justify;">开机时，systemd 启动<span style="color:rgb(34,42,24);"><strong>GDM</strong></span>；用户登录后，GDM 再启动 GNOME 桌面。应用通过<span style="color:rgb(34,42,24);"><strong>Wayland</strong></span>与桌面交互，底层图形库和驱动配合完成绘图与显示。<br/></p><p style="margin-left:0px;"><strong>[02]</strong></p><p style="margin-left:0px;">PACKAGES</p><h3 style="margin-left:0px;"><strong>安装桌面软件：清单里放哪些包</strong></h3><p style="margin-left:0px;">包名不用逐个背，先按用途理解，再放进构建配置。</p><p style="text-align:justify;">在 <a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K 的软件包清单<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">rk3572-resolute-gnome-desktop-package-list</span>中加入：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">text</span></p><p style="margin-left:0px;">dbus-user-session</p><p style="margin-left:0px;">libmali-valhall-g310-g29p1</p><p style="margin-left:0px;">gdm3</p><p style="margin-left:0px;">gnome-control-center</p><p style="margin-left:0px;">gnome-session</p><p style="margin-left:0px;">gnome-set<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>ngs-daemon</p><p style="margin-left:0px;">gnome-shell</p><p style="margin-left:0px;">gstreamer1.0-plugins-base</p><p style="margin-left:0px;">gstreamer1.0-plugins-good</p><p style="margin-left:0px;">libpam-systemd</p><p style="margin-left:0px;">librga2</p><p style="margin-left:0px;">nautilus</p><p style="margin-left:0px;">psmisc</p><p style="margin-left:0px;">xwayland</p><p style="text-align:justify;">这些包可以按<span style="color:rgb(34,42,24);"><strong>用途</strong></span>分成几组：</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>gdm3 与 gnome-* 包</strong></span></p><p style="margin-left:15px;text-align:justify;">提供登录界面、桌面和设置功能。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>dbus-user-session、libpam-systemd</strong></span></p><p style="margin-left:15px;text-align:justify;">准备桌面运行需要的通信和登录环境。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>libmali、librga2、GStreamer 插件</strong></span></p><p style="margin-left:15px;text-align:justify;">供图形和多媒体程序使用。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>nautilus、xwayland 等</strong></span></p><p style="margin-left:15px;text-align:justify;">提供文件管理器、X11 应用兼容支持和辅助工具。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>特别注意</strong></span></p><p style="margin-left:0px;">新建清单后，记得在构建配置中引用它。libmali 要沿用与本项目内核驱动匹配的版本。</p><p><br/></p><p style="margin-left:0px;"><strong>[03]</strong></p><p style="margin-left:0px;">BOARD CONFIG</p><h3 style="margin-left:0px;"><strong>添加板级配置：overlay、权限与显示环境</strong></h3><p style="margin-left:0px;">udev 规则和环境变量都在这里落地，随后由构建流程复制进 rootfs。</p><p style="margin-left:0px;"><strong>1. 让构建流程使用 RK3572 的 overlay</strong></p><p style="text-align:justify;">overlay 可以理解为“准备复制进系统的一组配置文件”。在<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">configs/easy-eai-rk3572_gstreamer-2604-cfg.sh</span>中设置：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">export OVERLAY_<a href="https://www.hqchip.com/app/1525" target="_blank"><u>SUB</u></a>_DIR="disk other rk3572"</p><p style="text-align:justify;">当前 SDK 会依次应用这三个目录，最后用<span style="color:rgb(34,42,24);"><strong>overlay/rk3572/</strong></span>补充本板配置。本次主要放入两个文件：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>SDK 中的文件</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>复制到 rootfs 后</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">overlay/rk3572/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">overlay/rk3572/etc/gnome-wayland-env.sh</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/etc/gnome-wayland-env.sh</td></tr></tbody></table><p style="text-align:justify;">前一个负责<span style="color:rgb(34,42,24);"><strong>设备权限</strong></span>，后一个负责应用的<span style="color:rgb(34,42,24);"><strong>显示环境</strong></span>。</p><p style="margin-left:0px;"><strong>2. 配置图形设备权限</strong></p><p style="text-align:justify;">桌面程序要使用 GPU，除了驱动正常，还需要有权限访问相关设备。本文主要处理以下设备节点：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>设备节点</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>用途</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/mali0</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">访问 Mali GPU。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/<a href="https://www.elecfans.com/tags/dma/" target="_blank"><u>dma</u></a>_heap/system</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">分配图形处理所需的内存缓冲区。</td></tr><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/dma_heap/system-uncached</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">本平台提供的另一类内存缓冲区分配<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>。</td></tr></tbody></table><p style="text-align:justify;">在<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">overlay/rk3572/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</span>中添加：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">udev</span></p><p style="margin-left:0px;"><a href="https://www.hqchip.com/app/1703" target="_blank"><u>AC</u></a>TION!="remove", KERNEL=="mali0", GROUP="video", MODE="0660", TAG+="uaccess"</p><p style="margin-left:0px;">ACTION!="remove", SUBSYSTEM=="dma_heap", KERNEL=="system|system-uncached", GROUP="video", MODE="0660", TAG+="uaccess"</p><p style="text-align:justify;">每条规则可以分成两部分：<span style="color:rgb(34,42,24);"><strong>先匹配设备，再设置权限</strong></span>。同一行的匹配条件都满足时，后面的设置才会生效。</p><p style="margin-left:0px;"><strong>先看设备怎么匹配</strong></p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>ACTION!="remove"</strong></span></p><p style="margin-left:15px;text-align:justify;">!= 表示“不等于”，设备移除时不应用这条规则。对于 <a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>d（设备加入）、change（设备状态变化）等事件，还需要继续检查其余条件。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>KERNEL=="mali0"</strong></span></p><p style="margin-left:15px;text-align:justify;">匹配内核设备名为 mali0 的设备，对应这里的 /dev/mali0。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>SUBSYSTEM=="dma_heap"</strong></span></p><p style="margin-left:15px;text-align:justify;">只匹配 DMA Heap 子系统中的设备。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>KERNEL=="system|system-uncached"</strong></span></p><p style="margin-left:15px;text-align:justify;">其中的 | 表示“或者”，匹配名为 system 或 system-uncached 的设备，对应表中的两个 DMA Heap 节点。</p><p style="margin-left:0px;"><strong>再看权限怎么设置</strong></p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>GROUP="video"</strong></span></p><p style="margin-left:15px;text-align:justify;">把设备节点的所属用户组设为 video。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>MODE="0660"</strong></span></p><p style="margin-left:15px;text-align:justify;">设置基础权限，允许设备所有者和所属组读写，其他用户没有基础访问权限。后续还可以通过 ACL 为指定用户增加权限。</p><p style="text-align:justify;">最后看<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">TAG+="uaccess"</span>。</p><p style="text-align:justify;">这里的 TAG 是设备<a href="https://m.hqchip.com/tags" target="_blank"><u>标签</u></a>，+= 表示追加。因此，这行配置就是给设备加上一个名为 uaccess 的标签。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>设计要点</strong></span></p><p style="margin-left:0px;">加标签本身不会直接授予访问权限。它告诉系统：这个设备需要根据当前本地活动会话，为实际用户配置访问权限。</p><p style="text-align:justify;">可以简单理解为三个步骤：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">udev 标记设备：给匹配的设备加上 uaccess 标签。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">logind 确认用户：确定当前哪个用户正在使用对应的本地会话。</p><p><span style="color:rgb(109,139,31);"><strong>[03]</strong></span></p><p style="margin-left:0px;">通过 ACL 授权：为这个用户增加设备访问权限。ACL 可以先理解为“针对具体用户的额外权限记录”。</p><p style="text-align:justify;">设备规则和会话条件满足后，系统会按实际活动用户管理权限，并在会话切换时更新授权。这里更新的是<span style="color:rgb(34,42,24);"><strong>动态 ACL</strong></span>，不会取消 video 组原有的访问权限。相关机制见systemd 的设备授权说明。</p><p/><p style="margin-left:0px;"><strong>3. 登录界面也有自己的账号</strong></p><p style="text-align:justify;">greeter 就是输入用户名和密码的登录界面。虽然这时还没登录，但界面已经在绘图、接收键盘和鼠标输入，所以运行它的程序也需要一个<span style="color:rgb(34,42,24);"><strong><a href="https://www.elecfans.com/v/tag/538/" target="_blank"><u>Linux</u></a> 用户身份</strong></span>。</p><p style="text-align:justify;">传统方案通常提前创建 gdm 或 Debian-gdm 这样的固定账号。较新的 GDM 则可以在启动登录界面时按需分配专用身份，这就是<span style="color:rgb(34,42,24);"><strong>动态 greeter 账号</strong></span>，实际名称可能是 gdm-greeter。</p><p style="text-align:justify;">以日常账号 lmo 为例：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>当前阶段</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>界面使用谁的身份</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">停留在登录界面</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GDM 为 greeter 准备的专用账号。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">登录进入桌面</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">lmo 账号。</td></tr></tbody></table><p style="text-align:justify;">登录后，GDM 为 lmo 启动用户桌面，greeter 账号不会被改名成 lmo。因此，如果只执行：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">usermod -aG video,render gdm</p><p style="text-align:justify;">修改的只是名为 gdm 的账号。<span style="color:rgb(34,42,24);"><strong>实际登录界面若使用另一个动态身份，给 gdm 加组就不一定能解决它的设备权限。</strong></span></p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>排障提示</strong></span></p><p style="margin-left:0px;">排查时要看进程实际使用哪个账号，不能只凭名字猜。这也是前面使用 uaccess 的原因：即使登录界面使用动态 greeter 账号，也可以根据实际的本地活动会话获得设备授权，不必提前写死用户名。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>注意</strong></span></p><p style="margin-left:0px;">规则名使用 70- 开头，是为了在当前系统的 73-seat-late.rules 处理授权前加上标签。换用其他系统时，要检查实际规则顺序。</p><p style="margin-left:0px;"><strong>4. 调整 Qt 和视频应用的显示环境</strong></p><p style="text-align:justify;">原来的 Qt 配置可能让程序直接向屏幕输出。现在使用 GNOME Wayland 桌面，应用应把窗口交给桌面显示，因此先清除旧设置。</p><p style="text-align:justify;">gnome-wayland-env.sh 中的主要内容如下：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">unset QT_QPA_PLATFORM</p><p style="margin-left:0px;">unset QT_QPA_FB_DRM</p><p style="margin-left:0px;">unset QT_QPA_EVDEV_TOUCHSCREEN_PA<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>ETE<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a></p><p style="margin-left:0px;">unset QT_QPA_FB_NO_LIBINPUT</p><p style="margin-left:0px;"><br/></p><p style="margin-left:0px;">export AUTOVIDEOSINK_PREFERRED=waylan<a href="https://www.elecfans.com/tags/dsi/" target="_blank"><u>dsi</u></a>nk</p><p style="margin-left:0px;">export PLAYBIN2_PREFERRED_VIDEOSINK=waylandsink</p><p style="text-align:justify;">前四行清除旧的 Qt 显示设置，后两行让支持这些变量的厂商 GStreamer 实现优先使用<span style="color:rgb(34,42,24);"><strong>waylandsink</strong></span>，把视频显示在 Wayland 窗口中。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>注意</strong></span></p><p style="margin-left:0px;">这个脚本不会自动执行。在桌面会话中启动应用前，需要在同一个终端或启动脚本里加载：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">. /etc/gnome-wayland-env.sh</p><p style="text-align:justify;">随后再运行应用。Qt 程序还需要安装匹配的<span style="color:rgb(34,42,24);"><strong>Wayland 平台插件</strong></span>；仅清除变量，并不能保证它一定改用 Wayland。</p><p><br/></p><p style="margin-left:0px;"><strong>[04]</strong></p><p style="margin-left:0px;">BOOT HOOK</p><h3 style="margin-left:0px;"><strong>设置开机进入桌面：hook 要接在哪里</strong></h3><p style="margin-left:0px;">构建阶段写进 rootfs，GDM 只在板端启动，不在 chroot 里启动。</p><p style="text-align:justify;">软件和配置放好后，用<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">hook-resolute-config-desktop.sh</span>完成最后的设置，完整脚本放在附录。</p><p style="text-align:justify;">hook 就是构建流程在指定阶段调用的脚本。这里用 chroot 把目标 rootfs 临时当作根目录来执行配置，将设置写进准备烧录的系统。</p><p style="text-align:justify;">脚本需要两个变量：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>变量</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>填什么</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">SYSROOT</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">目标 rootfs 目录。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">USER_NAME</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">已创建的桌面用户名，例如 lmo。</td></tr></tbody></table><p style="text-align:justify;">它主要做三件事：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">检查桌面软件、账号和板级配置是否准备好。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">为桌面用户及软件包定义的固定 GDM 账号补充 video、render 组。</p><p><span style="color:rgb(109,139,31);"><strong>[03]</strong></span></p><p style="margin-left:0px;">选择 GDM，并把默认启动目标设为 graphical.target，让系统开机进入图形登录流程。</p><p style="text-align:justify;">把 hook 放到 SDK 使用的脚本目录，并按项目方式接入构建流程。<span style="color:rgb(34,42,24);"><strong>它应在软件包安装、用户创建和 overlay 应用之后执行。</strong></span>构建日志中也要能看到它被调用。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>脚本的适用前提</strong></span></p><p style="margin-left:0px;">附录要求 /usr/lib/sysusers.d/gdm3.conf 存在、其中有 u 开头的账号定义，且该账号已经创建。新版 GDM 可能不再提供固定账号，换用其他软件包版本时，需要核对并调整这部分检查。动态 greeter 的权限仍按前面的会话授权处理。</p><p><img src="http://images.elecfans.net/uploads/20261203/96ddeeb4-eef1-11f1-80b8-92fbcf53809c.png" alt="96ddeeb4-eef1-11f1-80b8-92fbcf53809c.png"/></p><p style="text-align:justify;">复用这份配置时，还要核对 hook-trixie-add-repo-easy-eai.sh 实际添加的软件源是否适用于 Ubuntu 26.04。</p><p><br/></p><p style="margin-left:0px;"><strong>[05]</strong></p><p style="margin-left:0px;">VERIFY</p><h3 style="margin-left:0px;"><strong>重新构建并验证：构建日志和板端效果一起看</strong></h3><p style="margin-left:0px;">先确认产物正确，再上板看登录与桌面。</p><p style="text-align:justify;">在构建主机上，使用当前 SDK 的入口重新构建 rootfs：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">./build.sh rootfs</p><p style="text-align:justify;">确认三件事：软件包安装成功、两个板级文件已复制、hook 已执行。随后按项目原有流程打包并烧写。</p><p style="text-align:justify;">上电后重点看两点：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">开机是否进入 GDM 登录界面，而不是停在命令行。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">登录后是否进入 GNOME Wayland 桌面，应用窗口能否正常显示，视频能否走 waylandsink 输出。</p><p><br/></p><p style="margin-left:0px;"><strong>[06]</strong></p><p style="margin-left:0px;">SUMMARY</p><h3 style="margin-left:0px;"><strong>结语</strong></h3><p style="text-align:justify;">把图形桌面接进<a href="https://bbs.elecfans.com/group_1121" target="_blank"><u>嵌入式</u></a> Linux，工作量主要集中在三处：<span style="color:rgb(34,42,24);"><strong>软件清单、设备权限与会话授权、开机启动链</strong></span>。这三处拆开处理后，每一段都能单独验证：包有没有装、udev 规则有没有命中、greeter 用的是哪个账号、默认启动目标改没改。</p><p style="text-align:justify;">这套排查路径换到别的桌面环境或别的 SoC 时同样适用。动态 greeter 带来的权限问题，用 uaccess 按活动会话授权来处理，比把用户名写死在组配置里更贴近实际运行过程。</p><p style="margin-left:0px;"/>]]></description></item><item>    <title><![CDATA[STM8L052C6实测：8位低功耗MCU的性价比天花板，电池供电项目必看]]></title>    <link>https://www.elecfans.com/d/9002583.html</link>    <guid>https://www.elecfans.com/d/9002583.html</guid>    <pubDate>2026-12-03 16:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002583" value="https://file.elecfans.com/web1/M00/9F/50/pIYBAF1BD6OANQZ4ABRN2Xe11qc097.pdf"/><h1><a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM8</u></a>L052C6实测：8位低功耗<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的性价比天花板，电池供电项目必看</h1>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[“嘈杂可聊，随时打断”，拆解机器人语音交互技术，从干净拾音走向多模态融合]]></title>    <link>https://www.elecfans.com/d/9002818.html</link>    <guid>https://www.elecfans.com/d/9002818.html</guid>    <pubDate>2026-12-03 18:02:00</pubDate>    <description><![CDATA[<p>
+	随着人形<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>、商用服务机器人加速从实验室走向量产落地，自然流畅的语音交互已经成为机器人和人类沟通的核心入口。不同于<a href="https://www.elecfans.com/v/tag/663/" target="_blank"><u>智能家居</u></a>远场语音，机器人处于持续运动状态，<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>震动、环境混响、移动噪声、多声源干扰，对拾音阵列、回声消除、声源定位、低时延离线语音、连续对话、长时记忆提出更高要求。</p>
+<p>
+	当前行业普遍面临 “听得见但听不清、能识别但理解弱、联网交互时延高、本地端侧算力受限” 等量产痛点，语音链路从<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a> 麦克风、<a href="https://www.hqchip.com/app/1537" target="_blank"><u>音频</u></a><a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>、语音<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>芯片到大模型对话、多模态融合，涉及多个软硬件厂商协同。</p>
+<p>
+	11月11日，由<a href="https://www.hqchip.com/ask/" target="_blank"><u>华秋</u></a>智联倾力打造的产业直播栏目《芯灵硬见》，聚焦“从听清到听懂有多难？<a href="https://m.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>机器人语音交互全链路”这一主题，邀请来自<a href="https://www.elecfans.com/tags/英飞凌/" target="_blank"><u>英飞凌</u></a>、聆思科技、XMOS等技术专家们，围绕机器人语音交互系统展开，涉及机器人听觉硬件选型、声学<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>落地、端侧语音方案、大模型对话接入、噪声与振动抑制、量产良率与成本控制等核心议题，打通芯片、传感、算法、整机厂商之间的<a href="https://bbs.elecfans.com/zhuti_1183_1.html" target="_blank"><u>技术交流</u></a>，探讨下一代具身机器人语音交互的技术路线与产业化落地路径。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpSAKMeYAANl7r-mhiQ461.png" alt="wKgzfmr-vPSAbdA7ABcYaUx11Ek801.png"/></p>
+<p>
+	<strong>英飞凌陈智：MEMS麦克风是远场交互核心基石，高SNR和阵列一致性是重要基础</strong></p>
+<p>
+	在芯灵硬见的直播分享中，英飞凌科技消费、计算与通讯业务大中华区高级主任<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>陈智围绕机器人语音四大核心能力展开解读，将其概括为听得清、找得到、认得出、听得懂。其中，听得清对应声音检测与增强，找得到依托声源定位与 DOA 方向估计，认得出、听得懂偏向<a href="https://www.elecfans.com/tags/语音识别/" target="_blank"><u>语音识别</u></a>与语义理解。他强调，语音交互是一套完整音频系统工程，并非仅靠麦克风器件实现，听得清、找得到对麦克风阵列硬件依赖更强，需要器件、结构、算法与软件协同。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpWAY_kTAAMYmIDjeoA992.png" alt="wKgzfmr-vQSAUss6ABdmXCMhcCY195.png"/></p>
+<p>
+	声源定位是机器人实现定向交互的关键。通常需要至少两个麦克风才能基于声<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>到达时延完成 DOA 估计，依靠声程差、已知麦间距和声速推算声源角度。增加麦克风数量能够收窄波束主瓣、优化旁瓣抑制，但实际效果还受到阵列几何、麦间距、器件一致性和算法等因素影响。陈智明确指出，拾音效果并不随麦克风数量增加而线性提升。</p>
+<p>
+	麦克风是拾音链路的起点，相当于信号的 “守门员”，原始信号一旦受损，后端算法很难补救。他梳理了影响语音算法效果的五项麦克风关键器件指标：信噪比 SNR、AOP 与 THD、相位一致性、功耗、系统链路延迟。其中相位一致性是阵列 DOA 定位、波束成形的基础，一致性不足可能增加声源定位和波束成形的误差；同时要区分灵敏度与信噪比，信噪比代表器件本底噪声水平，会影响微弱和远场语音信号的采集质量，是远场拾音的关键。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpWAMfbFAAGlKwGOY30398.png" alt="wKgzfmr-vQ-ASoztABaDaAl7Zhw968.png"/></p>
+<p>
+	分享中他引入白噪声增益 WNG 这一关键权衡点。增加麦克风数量可以改善阵列的空间选择能力，但阵列设计还需要综合考虑白噪声增益（WNG）、阵列几何、器件一致性与算法鲁棒性，因此不能简单依靠增加麦克风数量改善系统性能。现场展示的对照实验显示，近距离场景下不同信噪比麦克风识别效果差距有限；随着拾音距离增加、信号衰减，高 SNR 麦克风的优势快速凸显。在低背景噪声条件下，不同 SNR 麦克风方案的 DER 差异较小；在噪声测试条件下，72 dB SNR 麦克风表现出更低的 Diarization Error Ra<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>（DER），体现了高 SNR 前端在复杂声学环境中的潜在优势。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpaANqPeAAMnZhzUzZ8174.png" alt="wKgzfmr-vR2Ad3uOABcFf0QbIJ8493.png"/></p>
+<p>
+	面向机器人复杂的感知与交互需求，陈智还介绍了多<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>融合思路。英飞凌现场展示的机器人 Demo 将 XENSIV™ MEMS 麦克风与其他感知能力结合，通过声音方向与人体存在、方位等多源感知信息，为机器人定位交互对象提供更多维度的输入，探索更加自然的人机交互体验。多传感器融合同时对系统同步和感知信息协同提出了更高要求。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpeAYxU0AAOwSxyUgcw174.png" alt="wKgzfmr-vSiAG8cuABcsjgXfJKA280.png"/></p>
+<p>
+	针对机器人市场需求，英飞凌还介绍了新一代高性能 MEMS 麦克风相关技术和产品方向，采用密封双振膜 MEMS 技术与全新 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>ASIC</u></a>，适配人形机器人、<a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>等对语音性能要求严苛的场景。在 SNR、AOP、相位一致性、功耗和尺寸等指标之间进行综合设计，匹配机器人远场、嘈杂、持续上电的拾音场景，为机器人语音交互提供底层硬件支撑。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpeAEFiAAAK46b3cMAQ912.png" alt="wKgzfWr-vTOAY6ptABcETPafGpw121.png"/></p>
+<p>
+	<strong>聆思科技张毅：芯片算法深度<a href="https://www.elecfans.com/tags/耦合/" target="_blank"><u>耦合</u></a>，端云一体赋能家庭机器人 AI 交互</strong></p>
+<p>
+	聆思科技端侧语音交互产品与解决方案负责人张毅在分享中介绍，公司坚持芯片、算法、方案三位一体布局，聚焦智能终端 AI SoC，通过自研NPU与AI算法深度耦合，搭配配套开发工具平台，从底层协同优化，实现端侧 AI 更低功耗、更好效果，并以端云一体架构平衡交互体验与落地成本，致力于让机器能听会说、理解思考。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpiAVnb1AALsPm-Dl9s203.png" alt="wKgzfmr-vT-AavOhABdzYfhEc4A599.png"/></p>
+<p>
+	面向机器人市场，聆思拥有完整产品矩阵。其中，Venus A 系列定位中高端多模态交互；Ma<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a> 系列主打纯离线低功耗、极致成本场景；ARCS 六合一高集成芯片集成 WiFi6、<a href="https://www.elecfans.com/tags/蓝牙/" target="_blank"><u>蓝牙</u></a>与 AI 算力，单芯片承载主控、无线、语音、驱屏显示；Vega 系列面向蓝牙语音遥控器。同时在研 “玲珑” 端侧大模型芯片，单颗支持 3B~13B 大模型，双芯片级联可支持 27B ，典型功耗仅 5~15W，瞄准高性能低成本的端侧大模型需求。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpmAdgN5AAIrLO4rA98457.png" alt="wKgzfWr-vUqABWxOABbxcuJ-ivY148.png"/></p>
+<p>
+	张毅认为家庭是机器人规模化落地的核心场景，语音则是交互入口。聆思方案的核心特点是端侧筑牢交互底座，芯片固化 100 余种本地 AI 算法，覆盖语音、音频、视觉，兼容单麦、双麦、多<a href="https://www.hqchip.com/app/1093" target="_blank"><u>环形</u></a>麦阵列，离线唤醒、声源定位、回声消除、方言识别、分布式就近唤醒等能力均可本地独立运行，弱网、断网环境下稳定响应，同时保护用户隐私。云端承担高阶能力，大模型 Agent、声纹识别、超拟人 TTS、音色克隆等能力为交互升维，全链路自研打通，减少多方对接带来的体验损耗。</p>
+<p>
+	家居环境噪声是语音交互的一大痛点，聆思针对性开发高噪识别方案，在背景人声持续干扰下，仍可稳定连续对话，无需反复唤醒。方案支持免注册声纹识别，区分老人、成人、儿童，实现千人千面服务；仅需 3 秒语音样本即可完成音色克隆，是陪护类机器人差异化亮点，同时支持九种以上方言识别，适配更广市场。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpmAOkjBAAOaQx2fs_w321.png" alt="wKgzfmr-vVaAIqsAABdMZd9GfsA547.png"/></p>
+<p>
+	在下一代机器人交互方向上，聆思主推语音、视觉、动作融合的多模态方案，交互逻辑从被动接收指令转向主动感知。输入端融合语音与视觉，识别表情、感知情绪；输出端联动语音、动作、微表情，提升拟人感。依托大模型语义框架，机器人可理解口语化表达、拆解复合指令，还能一句话触发跨设备联动，化身家庭智能中枢。张毅提出，主动智能将是未来核心竞争力，通过音频、视觉、人体存在等多传感器全维感知，结合大模型推演预判需求，由 AI Agent 自主调度，实现主动看护与环境调节。</p>
+<p>
+	语音交互 “听” 与 “说” 同等重要，聆思大模型驱动的超拟人 TTS 可还原呼吸、停顿等口语细节，风格丰富，大幅提升陪伴质感。为降低开发门槛，聆思配套覆盖原型验证、调试、量产的全链路工具链，同时提供声学工程支持，协助客户完成麦克风布局、声腔、减震降噪等结构优化。聆思Arcs mini 视觉语音开发套件集成语音、图像、联网、显示能力，开箱接入大模型，方便客户快速验证方案。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpqALv1SAAMf5DRA5Fs225.png" alt="wKgzfmr-vWGAFtwsABehnGbHyUw277.png"/></p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpuAVPo6AAQISvmSaxw964.png" alt="wKgzfWr-vWuAYkx5ABbxcvICaXw745.png"/></p>
+<p>
+	针对行业关心的离在线切换、隐私、插话打断等问题，张毅介绍，基础语音能力全部下沉端侧，高频指令离线兜底，系统并行比对两路结果，网络异常自动切离线，保障交互连续；声纹区分在线、离线两条路线，离线方案特征数据不出本地；插话打断功能可灵活配置，厂商按需开启或关闭，适配不同产品定位。</p>
+<p>
+	<strong>XMOS牟涛：自研语音前端处理架构兼顾灵活与低延时，助力国内语音方案出海</strong></p>
+<p>
+	XMOS<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>亚太地区市场及销售负责人牟涛在技术分享中表示，XMOS近年持续加大国内资源投入，依托自研语音处理方案，把海外落地经验带给本土<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>，赋能国内企业语音产品出海。在音频领域，XMOS的目标之一是提供一个高性能、低延迟和可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a>的数字前端，把在各种环境中目标声源的声音进行分离和还原，并及时提供给下一级的应用或者AI计算；其核心差异化在于自研 XCORE架构，不同于传统的<a href="https://www.hqchip.com/app/1378" target="_blank"><u>ARM</u></a>或DSP架构，该架构兼具 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>FPGA</u></a> 的灵活可编程能力与 DSP、<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a> 的实时处理能力，适配多样化麦克风阵列，同时依靠多核多线程带来纳秒级端到端延时，保障降噪、波束成形等语音链路实时处理。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPpyARgY_AALvXEn3QyM198.png" alt="wKgzfWr-vXeAQkm7ABdZYy4SogE188.png"/></p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPpyAOngpAAP5S4qCQKk421.png" alt="wKgzfWr-vYCAP2SWABe0Vu4CubA562.png"/></p>
+<p>
+	牟涛分析在人机语音交互的声学方面，普遍存在回声干扰、空间混响、持续背景噪声以及能量集中的点噪声，这些问题在居家、户外、会议室等非可控环境中极易造成拾音失效。面向语音赛道，XMOS 搭建了完整产品矩阵，包含 XCORE®-VOICE、XVF3610、XVF3620、XVF3800 四大方案，覆盖不同麦克风数量与应用场景。其中 XCORE-VOICE是开放的基础平台，大部分代码对外开放，提供 <a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K 与 A<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a> <a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，支持第三方算法插件化接入，可灵活集成离线语音、AI 降噪、声音检测模块，XMOS 也和海内外算法厂商深度合作，方便客户打造差异化语音方案。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp2ANn5iAAMlHMzQxuQ491.png" alt="wKgzfWr-vYuACJjiABe0Vu_6DdE348.png"/></p>
+<p>
+	XVF3620 是面向户外对讲场景的量产方案，主打快速自适应 AEC 回声消除与 AI 降噪，适配 IP 摄像头、可视门铃、楼宇对讲等产品。它内置 AEC、AI 降噪、AGC 自动增益控制，配套丰富外设接口，定位为语音前处理芯片，不跑大模型，专注净化原始音频，输出干净语音信号给到后端 SoC 或云端做识别理解。现场演示显示，方案对风声、车流、键盘敲击、狗叫等噪声抑制效果突出；同时 XMOS 配套调试工具，支持客户按需调节降噪强度，规避降噪过度带来的人声失真问题。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5B/wKgzfmsRPp2ANOtDAAR36CVPaCY522.png" alt="wKgzfWr-vZWAD83QABIsBNA7LJg976.png"/></p>
+<p>
+	四麦方案 XVF3800 则是机器人、会议设备的主力型号，可满足 Zoom、Te<a href="https://www.elecfans.com/tags/ams/" target="_blank"><u>ams</u></a> <a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>，还能向客户提供预测试报告，通过降低认证落地难度来加快客户的设计进入全球中高端音频应用市场。该方案搭载三路动态波束，一路快速侦测波束锁定 DOA 声源方向，两路慢速波束持续定向增强人声，内置 AEC、DOA 声源定位、降噪能力。XMOS的技术已在 CES 2026展<a href="https://www.elecfans.com/tags/英伟达/" target="_blank"><u>英伟达</u></a>重点展示的 Re<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</u></a>hy Mini 人形机器人上落地，其中搭配了英飞凌 MEMS 麦克风阵列，同时采用XMOS音频方案的不少国内出海机器人项目已经批量出货。整体来看，XVF3610、XVF3620 为两麦方案，XVF3800 主打四麦远场拾音，XCORE-VOICE面向需要深度二次开发的场景。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp6ALSU8AAL9PEtKkE0680.png" alt="wKgzfmr-vaCAQX-rABe0VsB2V0o946.png"/></p>
+<p>
+	牟涛重点强调 XMOS 平台化的价值，方案支持 2 麦、4 麦、8 麦乃至 32 麦阵列，统一架构可跨产品线复用，帮助客户降低研发、维护和认证成本。以欧洲远程医疗客户为例，其在语音网关、可视门铃、健康监测设备上统一采用 XMOS 方案。针对机器人、机器狗、工业检测场景，XMOS 已有多个落地案例。他同时提到，信噪比是系统指标，和麦克风选型、算法协同强相关；XMOS暂不自研声纹算法，当前声纹能力大多部署在云端，也有合作伙伴正在开展移植适配。整套方案以语音前处理为核心，凭借架构灵活性、低延时和成熟量产经验，为国内厂商出海提供稳定可靠的声学底座。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/52/wKgzfWsRPp6AKHBaAAJqQq1bR4Q113.png" alt="wKgzfWr-vayALt_0ABe0VvGWkDE616.png"/></p>
+<p>
+	<strong>圆桌思辨：具身智能迈向自然语言交互的破局之路</strong></p>
+<p>
+	圆桌讨论环节，由华秋开源硬件社区资深分析师黄晶晶主持，英飞凌陈智、聆思科技张毅、XMOS牟涛围绕具身智能自然语言交互展开三个主题思辨，回绕麦克风阵列选型、行业护城河、技术演进路线进行了深入的讨论。</p>
+<p>
+	针对 MEMS 麦克风阵列选型，嘉宾一致认为不存在统一标准答案，不能盲目堆麦数。陈智提出机器人场景碎片化，人形机器人尚处早期，主流多从四麦起步，八麦有多种布局方案，路线仍待市场验证。张毅按照产品分层给出选型建议，玩具可用单麦、扫地机适配两至四麦，高端服务机器人可采用四麦、六麦甚至八麦。牟涛也表示语音方案受声学结构、器件、环境影响大，需要先明确产品定位，再匹配阵列与算法。核心原则是场景定义需求，平衡成本、结构与性能。</p>
+<p>
+	在行业护城河议题上，嘉宾判断语音交互已经从加分项逐步转为基础门槛，单点能力很难拉开长期差距。张毅提出差异化机会在于优化多方言、老人与儿童等特殊人群的识别体验。陈智强调语音是系统性工程，壁垒来自前端传感器、声学结构、降噪算法、端云协同的全链路配合，以及海量真实场景的数据积累。牟涛则认为短期声学、声腔设计是容易被忽视的短板，长期竞争落在多传感器融合，重点是建立传感器优先级和数据互补机制，而非简单叠加硬件。</p>
+<p>
+	面向拟人化自然交互的演进路径，嘉宾们趋向 “短期夯实前端感知，长期走向多模态融合” 的共识。牟涛提出，硬件底座要具备丰富外设接口，依靠轻量化语音前处理分担主 SoC 算力，持续优化功耗。张毅补充，除降噪、口音识别外，唇形、视觉联动可以在嘈杂环境锁定交互对象，同时行业需要持续平衡端侧算力与功耗。陈智强调，高质量的前端音频采集是后续语音与音频算法取得良好效果的重要基础，声学设计、阵列调优需要按场景定制。</p>
+<p>
+	整体来看，麦克风阵列选型以场景为先，语音交互的短期重点是做好前端拾音与声学工程，长期则依靠语音、视觉、动作等多模态协同，一步步贴近人类无感自然交互。</p>]]></description></item><item>    <title><![CDATA[SRAM存算一体+HBF+3D DRAM，开辟存储算力新范式]]></title>    <link>https://www.elecfans.com/d/9002834.html</link>    <guid>https://www.elecfans.com/d/9002834.html</guid>    <pubDate>2026-12-03 18:08:00</pubDate>    <description><![CDATA[<p>
+	存算一体芯片被视作下一代芯片架构的核心方向之一，它打破存储与计算分离的传统设计，将运算单元与存储阵列紧密<a href="https://www.elecfans.com/tags/耦合/" target="_blank"><u>耦合</u></a>，实现数据原位计算，大幅削减数据搬运带来的功耗与延迟，在能效比上具备显著优势。面向大模型云端/端侧推理、边缘智能、<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>融合、<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>oT等场景，存算一体芯片能够适配低功耗、高实时性的算力需求，有效解决大模型落地的难题。</p>
+<p>
+	11月12日，由<a href="https://www.hqchip.com/ask/" target="_blank"><u>华秋</u></a>智联倾力打造的产业直播栏目《芯灵硬见》，聚焦“算力新动能，存算一体从架构创新到规模化落地”这一主题，针对存算一体技术底层、实现路线、产业化进展与行业痛点，有幸邀请到九天睿芯、晶山微电子的技术专家们，一同探讨架构创新的价值，客观分析技术红利、落地门槛与未来市场机会，共同把握高能效算力新机遇。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKaADKrxAANJP7i8SDo960.png" alt="wKgzfmsD1GuAafRwABcFf1AFwM8300.png"/></p>
+<p>
+	<strong>九天睿芯黄楚彬：MoE重构AI推理存储，S<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>存算+ HBF异构分层新路线</strong></p>
+<p>
+	在技术分享中，九天睿芯Al infra 经理黄楚彬从存储金字塔切入，剖析 MoE大模型给AI推理带来的底层架构变革。他提出，随着 MoE 模型快速迭代，AI 推理硬件的核心约束正从带宽转向存储容量，HBF、HBM 等高带宽存储迎来全新的发展逻辑。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKaAY3tTAAM3G_zu--Y086.png" alt="wKgzfWsD1HWACnpyABdmXL6sFAE517.png"/></p>
+<p>
+	“存储金字塔自上而下，速度越快、延迟越低，单位成本也就越高。” 黄楚彬介绍，<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>、SRAM、3D <a href="https://www.elecfans.com/tags/dram/" target="_blank"><u>DRAM</u></a>、HBM、HBF 分属不同层级，九天睿芯同步布局两条主线，一边深耕狭义 SRAM 存算，一边推进堆叠 DRAM 与 HBF 高带宽闪存的创新。在他看来，MoE 的爆发持续抬升算力容量比，AI 推理的核心矛盾转向大容量、高带宽的协同需求。</p>
+<p>
+	黄楚彬解释，MoE 架构实现了计算量与模型容量解耦，推理时路由仅激活少量专家，但全部专家权重都需要常驻存储，容量算力比持续走高，能不能在单卡、单机承载庞大专家池，已经成为新卡点。“Transformer 结构里，At<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>n<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>on 侧容量不会跟着专家规模线性增长，但 FFN 前馈层专家池的容量需求激增，这是 AI 推理重要的增量市场。” 他给出测算，DeepSeek V4 Pro 总参 1.6T、激活 49B，FFN 专家池就需要 800G 容量；Kimi K3 对应的专家池需求高达 1.4TB，依靠传统 HBM 承载，需要多张 <a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a> 卡才能放下。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKeAW15vAAKPlhjErzk845.png" alt="wKgzfmsD1H6AKW57ABfOVBmwsao995.png"/></p>
+<p>
+	针对Attention与FFN 差异化的负载特征，黄楚彬给出SRAM存算搭配HBF的异构分层方案。“堆叠 DRAM 承接带宽密集的Attention负载，HBF承载 FFN与MoE专家池。” 他表示，HBF 单堆容量可突破500GB，容量带宽比适配MoE长期读写工况，闪迪、海力士都在推进该路线，单颗最高容量可达512GB、带宽最高 3.0TB，依托UCIE协议互联，能够大幅降低大模型部署的集群复杂度。</p>
+<p>
+	同时 SRAM 存算还能缓解3D堆叠的发热痛点，堆叠 DRAM、NAND 在高温下误码率会快速恶化，85℃后报错明显；SRAM 存算可以降低计算功耗，进而减轻存储堆叠的热压力、延长存储寿命，这也是九天睿芯方案的差异化特点。整体路线上，九天睿芯采用多层级存算与近存融合架构，SRAM、DRAM、3D NAND 在同一体系内协同，覆盖数百亿到数千亿参数量模型的推理需求。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKiAbaqmAAK8ZymiRxo654.png" alt="wKgzfWsD1ImAYskpABfG9HUokf8771.png"/></p>
+<p>
+	黄楚彬介绍，自研 6T SRAM 数字存算架构可替代传统脉动阵列，兼容VLM、SGLang、PyTorch、ONNX、Triton 等主流框架。硬件形态上推出全 HBF 板卡，单卡最高容量 4TB，搭配 LP<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a> 存放热 KV，形成分层存储。这套方案定位不是替代<a href="https://www.elecfans.com/tags/英伟达/" target="_blank"><u>英伟达</u></a> GPU，而是与之协同，适配 Prefill 与 Decode 分离的 PD 推理模式，GPU 负责 Prefill 算力，HBF 板卡承接 Decode 侧专家权重，拓展单机模型承载上限。</p>
+<p>
+	“我们把堆叠 DRAM 和堆叠 HBF 放在同一张卡内做分工适配。” 黄楚彬解释，堆叠 DRAM 承接带宽密集的 Attention 负载，HBF 承载 FFN/MoE 专家池。HBF 单堆容量可突破 500GB，容量带宽比适配 MoE 长期读写工况，闪迪、海力士都在推进该路线，单颗最高容量可达 512GB、带宽最高 3.0TB，依托 UCIE 协议互联，能够大幅降低大模型部署的集群复杂度。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKiAJErDAAH65KiLSM0098.png" alt="wKgzfWsD1JOAQRWbABeTFOw7Vn8581.png"/></p>
+<p>
+	面对 HBF 读写不对称、时延抖动的行业疑问，黄楚彬称，方案通过 LPDDR 承载高频热 KV、片上 SRAM 缓存加软件调度补齐短板，HBF 采用 SLC 模式保障寿命。在量产层面，他区分了不同存算路线的瓶颈，SRAM 存算不受良率约束，当前行业规模化落地最大卡点是标准建设，不同介质、<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>方案繁杂，统一标准仍在早期建设阶段。九天睿芯这套架构覆盖云端、AIPC、AI <a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>、<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>等场景，目前已经与浪潮、美团、米哈游等伙伴开展合作，推进软硬一体推理一体机落地。</p>
+<p>
+	<strong>晶山微电子娄方超：Token经济时代，以存内计算技术构建高能效AI推理新范式</strong></p>
+<p>
+	在直播分享中，晶山微电子（上海）有限公司 创始人、董事长娄方超提出以存内计算构建AI 推理新范式。当前AI 产业正在从过去追逐 TOPS 指标的算力经济，转向 Token 经济，推理是产业落地的主战场，而持续暴涨的能耗，已经成为新的核心瓶颈。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKqAOlfDAALpss1zWro376.png" alt="wKgzfmsD1J6Ad6vpABb4gssv3SE080.png"/></p>
+<p>
+	“2025 年全球 AI 推理耗电量超过 180TW，已经超过上海全年用电量，推理能耗每年还会以 50% 至 100% 的速度快速攀升。”娄方超 用一组数据点明危机，电力供给约束正在限制算力<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>扩张，能不能绿色高效地生成 Token，决定 AI 产业长期发展上限。“这就像二十年前的移动互联网，大家按 KB 计量流量；未来用户使用 Token，会像今天用 移动流量套餐、用WiFi 一样，不用再在意 Token 成本。”</p>
+<p>
+	娄方超 梳理了 AI 推理硬件三代演进路线。第一代 GPU 通用性强、生态完善，但推理场景下大量<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>算力冗余，功耗和成本偏高；第二代 NPU、TPU 针对算子优化，可依旧是存算分离架构，超过 90% 功耗消耗在数据搬运上，能效天花板很难突破；以 CIM-LPU 为代表的SRAM存内计算，开启第三代推理方案，有望破解能效、成本、效率的不可能三角。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQKqAZnqXAAK3JdVYVW8455.png" alt="wKgzfmsD1KmAfBJnABX6jatUx5s135.png"/></p>
+<p>
+	在他看来，SRAM 是适配存算推理的优质介质。“SRAM主频高、片上带宽巨大、擦写寿命几乎无上限，逻辑厂都可以量产，不需要特殊存储产线。”娄方超坦言，SRAM 短板是密度低于 DRAM，但它可以把 激活参数、KV Cache 这类热数据留在片上，搭配静态编译、Token 流式推理，从根源减少数据来回搬运。晶山微电子选择真正的存算融合，计算单元与存储单元深度融合，最大限度避免数据来回搬运。</p>
+<p>
+	娄方超介绍CIM+LPU+分层存储架构，以高能效SRAM存内计算架构为核心，开放接口兼容NAND、HBF、3D-DRAM 等多元存储介质，和国内存储厂商协同，适配多种模型规模，适应各类使用场景。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKuAY63cAARxkvKNtDI968.png" alt="wKgzfWsD1LWAMDyiABaWehkXFkA672.png"/></p>
+<p>
+	晶山微电子构建完整SRAM存算产品矩阵，覆盖端侧到云端Token工厂。CIM-LPU ULTRA算力高达2000-8000TOPS，支持多片级联的“Scale-up/Scale-down”结构，面向云算力、超节点、Token推理服务。MAX 系列面向 AI 手机、AIPC、机器人大脑，单片算力可达500TOPS，可单芯片运行中等参数量大模型；Turbo 系统主打高速<a href="https://www.elecfans.com/tags/机器视觉/" target="_blank"><u>机器视觉</u></a>、具身智能等低延时、强实时场景；Mini 系列面向<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>低功耗设备，支持<a href="https://m.hqchip.com/app/1525" target="_blank"><u>sub</u></a>-1TOPS算力场景。已经流片验证的Turbo01产品无需DRAM即可独立运行模型推理，在1TOPS@INT8 算力输出时全芯片功耗仅20毫瓦。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQKuAQKsNAAKr8qPETSY639.png" alt="wKgzfmsD1MCAFU9JABgpQEacVlw523.png"/></p>
+<p>
+	“AI 的未来在推理，推理的未来在能效。”娄方超总结，晶山微电子坚持 “数据不动、计算动” 的思路，锚定高能效、低延迟、确定性推理赛道，聚焦具身智能、边端侧推理等Physical AI场景。在<a href="https://www.hqchip.com/ask/" target="_blank"><u>问答</u></a>环节他补充，编译器是AI推理算力落地的最大门槛，晶山微电子已经完成首版SRAM存内计算专用编译器开发，实现存算阵列的高效调度和算子编排，保障数据流运行确定性。目前相关产品已经进入客户验证阶段，明年将实现批量交付。</p>
+<p>
+	<strong>存算一体产业化拐点已至，端侧优先单点突破、长期多路线共存</strong></p>
+<p>
+	在本次直播圆桌思辨环节，九天睿芯黄楚彬、晶山微电子娄方超围绕存算一体产业化节奏、场景路径与行业定位展开深度探讨，两位嘉宾一致认为，存算一体拐点已经来临，将由边端侧率先落地，再逐步向云端延伸。</p>
+<p>
+	黄楚彬观察到，产业资本风向正在转变，资金逐步从对标通用 GPU 的路线，转向端侧 SRAM 存算一体赛道。在他看来，SRAM 搭配多层异构存储的方案拐点将近，这套架构可面向云、边、端做定制 <a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>ASIC</u></a> 适配，在能效、专用性、数据隐私上具备差异化优势。同时 Transformer 短期内不会迎来颠覆性变革，注意力机制仍是底层核心，也为 SRAM 存算核替代传统 Tensor、脉动阵列打开长期落地空间。</p>
+<p>
+	娄方超同样看好产业拐点的到来，他判断SRAM存内计算凭借高速、高能效的优势，非常适配从云到端的模型推理。他给出乐观预期，明年行业有望实现千万级端侧存算推理芯片批量出货，当终端客户切实感知到价值，才算真正迎来拐点。</p>
+<p>
+	针对商业化路径，嘉宾就 “单点突破还是直奔通用”发表看法。娄方超提出，存内计算应当先扎根单点场景，而非起步就追求通用。他透露，晶山微电子正与全球头部<a href="https://www.elecfans.com/soft/data/39-96/" target="_blank"><u>消费电子</u></a>客户合作多模态传感器融合项目，传统 <a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>、<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>、NPU 难以满足体验要求，SRAM 存算架构更适配；项目计划年底交付原理样机，验证通过后明年供货。单点场景跑通后沉淀共性需求，再向通用化演进，能大幅降低工具链与适配门槛。黄楚彬也表示，九天睿芯选择从云端超大MoE推理场景切入单点突破，持续打磨算子与编译器，再拓展应用边界。</p>
+<p>
+	对于长期定位，两位嘉宾均认为存内计算是现有算力的补充，短期难以替代GPU成为主流算力。黄楚彬提到，当前 Transformer 架构和非冯诺依曼存算架构并非天然契合，只有未来诞生适配存算融合的全新模型范式，存算一体才有望成为主流。娄方超补充，训练市场 GPU 格局稳固，存内计算的主战场在高效推理，目前更适合专用模型、短上下文搜索等场景，类似 Groq 搭配 GPU、PD 分离推理的协同模式会成为常态。两位嘉宾判断，硬件与模型协同演进，行业大概率长期保持多路线互补共存的格局。<br/>
+	</p>]]></description></item><item>    <title><![CDATA[嵌入式电机控制开发工具的4+1考量是很多工程师选用IAR工具链的主要因素]]></title>    <link>https://www.elecfans.com/d/9002824.html</link>    <guid>https://www.elecfans.com/d/9002824.html</guid>    <pubDate>2026-12-03 18:08:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>作为近代人类文明发展的重要推动力，<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>在我们的生活和工作中几乎无处不在，传统的应用覆盖了从航天、工业、轮船和汽车等非常重视功能安全的应用，到更注重成本的洗衣机、风扇和吸尘器等产品；而在智能设备和具身智能等新兴赛道上，<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>和<a href="https://www.elecfans.com/v/tag/12732/" target="_blank"><u>无人机</u></a>等注重控制精度的新应用正在飞速发展，为现代生活的便捷和工作效率的提升提供了动力来源。</p><p>在<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>领域中，<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机控制</u></a>是一项综合性极强的任务，往往被称为<a href="https://www.elecfans.com/v/tag/232/" target="_blank"><u>嵌入式开发</u></a>中的“珠穆朗玛峰”，因为它跨越了硬件、软件、控制算法以及<a href="https://bbs.elecfans.com/group_934" target="_blank"><u>电力电子</u></a>等多个学科领域，对<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>应用知识和综合经验要求极高，因此精通嵌入式电机控制的<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>几乎都是市场上的“香饽饽”。</p><p>正所谓“工欲善其事，必先利其器”，在嵌入式电机控制领域，面对复杂的数学<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>、高速的<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>处理和严格的硬件实时性要求，正确选择和熟练掌握对应工具链是提升研发效率、保证控制精度和系统稳定性的关键。以下是在电机控制系统开发的不同阶段常用的一些工具：</p><p>· 算法<a href="https://bbs.elecfans.com/zhuti_proteus_1.html" target="_blank"><u>仿真</u></a>与自动代码生成工具：比如<a href="https://www.elecfans.com/tags/matlab/" target="_blank"><u>MATLAB</u></a> / <a href="https://www.elecfans.com/v/tag/1666/" target="_blank"><u>Simulink</u></a></p><p>· 集成开发环境（IDE）：比如IAR、<a href="https://www.elecfans.com/tags/keil/" target="_blank"><u>Keil</u></a>等</p><p>· 在线调试工具：比如<a href="https://bbs.elecfans.com/group_729" target="_blank"><u>NXP</u></a>的FreeMASTER、Segger的J-Scope等</p><p>· 硬件测试与信号捕捉：最典型的就是<a href="https://m.elecfans.com/v/tag/577/" target="_blank"><u>示波器</u></a></p><p>选择集成开发环境是整个电机控制项目的关键环节，根据众多开发者分享的其在实际开发过程中的经验，在选择IDE时需要优先关注编码效率、调试功能、生态系统和<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>支持四大关键维度，以及是否提供长期支持和开发平台等服务。因此不少项目团队或者开发者在开发电机控制产品时，会根据这些考量因素优先选择IAR这套IDE工具。</p><p>下面从实际项目落地的角度，我们从上面4+1的方向上来分析IAR的IDE工具链在电机控制场景下的一些优势，也看看该产品在几十年来一直深受全球嵌入式开发工程师和领先<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>厂商青睐的原因。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRP4WAImUeABoGEJ-0GDM431.png" alt="图片1.png"/></p><h2><strong>编译效率决定性能</strong></h2><p><a href="https://m.elecfans.com/v/tag/2447/" target="_blank"><u>嵌入式系统</u></a>中电机控制对性能要求极高，<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>环控制周期通常在几kHz到几十kHz之间（如10kHz ~ 50kHz，即周期为20µs～100µs）。软件必须在严格的<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>中断（如PWM<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>触发中断）内准时完成采样、算法解算和PWM占空比更新。从电机控制系统性能上来看，可以通过硬件或者软件两个方面来进行提升。</p><p>一方面可以通过使用更高性能的MCU来满足对应的要求，但通常性能更高的MCU硬件价格也更贵。另一方面可以在特定MCU平台上使用编译器来进行软件优化，IAR拥有业界领先的编译效率，从而让同样的代码执行更快（IAR编译出来的代码执行效率通常比其他编译器快10%到30%左右），更好地完成电机控制，同时释放出来的<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>资源可以用于更多的应用控制。</p><p>同时很多电机控制MCU的Flash资源相对来说比较有限，而客户希望可以在对应的MCU上除了做电机控制之外，还想利用这些资源做一些应用。同样，一方面可以使用更大eFlash资源的MCU来满足对应的要求，但通常eFlash资源更大的MCU价格也更贵。</p><p>另一方面可以在特定MCU平台上使用编译器来进行优化，IAR拥有业界领先的编译效率，从而让同样的代码生成的可执行文件体积更小（IAR编译出来的代码体积通常比其他编译器小20%到30%左右），释放出来的Flash资源可以用于更多应用开发。</p><p>在<a href="https://m.elecfans.com/v/tag/3653/" target="_blank"><u>嵌入式软件</u></a>开发中，代码性能（执行速度）与代码体积（Flash占用）往往是一对经典的核心矛盾——即所谓的“鱼与熊掌不可兼得”。但是IAR编译器提供了一个非常好的平衡：即可以针对性能关键的模块/函数进行代码性能优化，而对其他模块/函数使用代码体积优化。</p><p>此外，通常在<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>中执行代码比在Flash中执行代码更快，因此可以将性能关键的模块/函数放到RAM中执行，从而让性能关键的模块/函数（比如电机控制相关的）代码执行更快，同时整体代码体积更小，实现代码性能与代码体积的“鱼与熊掌兼得”。</p><h2><strong>调试功能影响开发速度</strong></h2><p>在嵌入式开发中，工程师花在调试上的时间占比通常为20%到40%。而电机控制的调试更复杂，主要是因为无法直接使用常规断点（Breakpoint）。作为一种侵入式调试（Intrusive Debugging），常规断点会让MCU的CPU瞬间停下来，但PWM可能仍在按照最后时刻的<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>状态持续输出固定电平，从而导致MOS管持续导通，严重可能烧管。</p><p>因此，电机控制的调试需要非侵入式调试（Non-intrusive Debugging）：即在CPU不停下来的情况下观察和修改变量。</p><p>IAR提供的非侵入式调试（Non-intrusive Debugging）功能包括：</p><p>· Live Watch：可以在CPU运行的时候实时查看对应变量（如电流目标值、<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a>D参数、转速反馈），同时可以实时修改对应的变量（实时修改变量/参数对于电机控制调试非常重要，因为电机控制需要调优相关参数，如果每次修改相关参数，都需要重新编译下载，那将非常繁琐）。在Cortex-M中，Live Watch是调试器通过AHB-AP（不需要通过CPU）直接访问对应RAM，从而在CPU运行时查看/修改对应的变量/参数。</p><p>· Data Log：Data Log可以在CPU运行的时候实时地输出对应变量。在Cortex-M中，Data Log是通过DWT（Data Watchpoint and Tr<a href="https://www.hqchip.com/app/1703" target="_blank"><u>ac</u></a>e），ITM（Instrumentation Trace Macrocell）和TPIU（Trace Port Interface Unit）模块实现，最终通过SWO将对应变量的数据输出给调试器。注意：由于大部分Cortex-M的DWT最多同时支持4个硬件<a href="https://www.hqchip.com/app/1737" target="_blank"><u>比较器</u></a>（Comparator），所以Data Log也最多同时支持4个变量。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRP46AJhDhAABaQx4szEI156.png" alt="图片2.png"/></p><p>此外，Data Log中的变量还可以通过<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>Ti</u></a>meline中的Data Log graph绘制变化曲线。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRP5iAa1SnAAGzvD3S2cY575.png" alt="图片3.png"/></p><h2><strong>生态系统帮助选型</strong></h2><p>MCU芯片选型对于电机控制项目十分重要，一方面需要根据应用的定位来初步确定MCU的相应架构、配置、价位和支持，另一方面，还需要同时根据项目的上市时间、扩展应用和生命周期来分析和确定不同厂商及其MCU系列。</p><p>而这些复杂的探索工作实际上也可以通过商用IDE的资源来大幅度减少工作量，合作伙伴体系和支持多架构是商用IDE或者开发平台的一个重要优势。工具链如果支持的芯片架构和型号有限，不仅会在硬件选型时限制了工程师的视野，同时开发过程中所能得到的知识和经验支持就更单一。</p><p>例如，IAR拥有庞大且高度集成的嵌入式电机控制软件开发生态系统，与国内外主流电机控制MCU厂商和主流产品都进行了适配，不仅对扩大选型范围有帮助，而且开发者还能从不同厂商产品对比中获得相关知识。</p><p><strong>IAR<strong><strong>工具链适配过的国际</strong></strong>MCU****厂商代表包括：</strong></p><p><a href="https://www.elecfans.com/tags/英飞凌/" target="_blank"><u>英飞凌</u></a>（Infineon）的MOTIX™ TLE、<a href="https://www.elecfans.com/tags/psoc/" target="_blank"><u>PSOC</u></a>™ Control，恩智浦（NXP）的S32M，<a href="https://www.elecfans.com/tags/瑞萨/" target="_blank"><u>瑞萨</u></a>（Rene<a href="https://m.hqchip.com/app/1686" target="_blank"><u>sas</u></a>）的RA以及<a href="https://www.elecfans.com/tags/意法半导体/" target="_blank"><u>意法半导体</u></a>（ST）的<a href="https://www.elecfans.com/v/tag/751/" target="_blank"><u>STM32</u></a>等；</p><p><strong>IAR<strong><strong>工具链适配过的国内</strong></strong>MCU****厂商代表包括：</strong></p><p>杰发科技（AutoChips）的AC78，中微（Csemicon）的CMS32M，极海<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>（Geehy）的APM32、G32，<a href="https://www.elecfans.com/tags/兆易创新/" target="_blank"><u>兆易创新</u></a>（Gig<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>aD</u></a>evice）的<a href="https://bbs.elecfans.com/group_1508" target="_blank"><u>GD32</u></a>，凌鸥创芯（Linko）的LKS32，纳芯微（NOVOSENSE）的NSUC16，国民技术（NSING）的N32，芯驰科技（SemiDrive）的E3，旋智科技（Spintrol）的SPC/D/M以及小华半导体（XHSC）的HC32等。</p><h2>开发工具厂商和MCU芯片提供商共建生态进行产品适配是商业开发工具提供商区别于开源工具和通用<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a>工具的一个明显优势，尤其是像IAR这样的跨架构和大生态工具链，不仅可以缩短选型时间、快速获得开发经验和加快开发过程，而且还可以大幅度提升已开发成果代码的重用价值。</h2><h2>例如一个电机控制开发项目可能要覆盖海外<a href="https://www.hqchip.com/app/1378" target="_blank"><u>Arm</u></a>方案以及国产替代<a href="https://bbs.elecfans.com/zhuti_riscvmcu_1.html" target="_blank"><u>RISC-V</u></a>项目，绝大多数都可以直接使用IAR工具平台在已适配的芯片间进行转换，极大地减少更换工具链和重新调试等工作带来的迁移成本。</h2><h2><strong>功能安全认证至关重要</strong></h2><p>在汽车（电动汽车主驱、电子转向EPS、热管理水泵）以及高端<a href="https://m.elecfans.com/v/tag/633/" target="_blank"><u>工业自动化</u></a>（<a href="https://www.elecfans.com/v/tag/194/" target="_blank"><u>伺服电机</u></a>、机器人关节）领域，功能安全是门槛，要通过诸如ISO 26262等功能安全认证，也需要证明项目开发所采用的工具链本身也需要通过相应安全认证，而且工具认证的完整性越强，对项目快速通过合规认证越有帮助。</p><p>IAR提供了通过TÜV SÜD认证的功能安全版本，满足ISO 26262（汽车）最高ASIL D级、IEC 61508（工业）最高SIL 3级以及IEC 60730（家电）等安全标准，这些认证不仅适用于ARM、<a href="https://bbs.elecfans.com/zhuti_riscvmcu_1.html" target="_blank"><u>RISC</u></a>‑V等多种架构，而且不像同行仅通过了一两项认证，或者开源及通用开发工具就没有通过认证。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRP6GAWdcsAAGJZLRHrZ4555.png" alt="图片4.png"/></p><p>通过认证的功能安全版本处于“冻结”状态，IAR承诺在其生命周期内提供长期技术支持（Long-<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>Te</u></a>rm Support，LTS）和安全补丁（Safety Patch），企业无需因工具链升级而重新进行繁琐的软件安全再认证，因此可以缩短产品认证周期并降低认证成本。</p><p><strong>平台化是开发工具领域的长期趋势</strong></p><p>IAR于2025年推出了平台化开发工具，可支持Arm、RISC-V、RH850等20多种主流架构。该平台集成了编译器、调试器、分析工具、安全合规增强、协同管理等嵌入式开发者常用工具和关键能力，助力提升代码质量与性能，加速部署进程。</p><p>今年，IAR平台扩展了其IDE的原生跨平台支持能力，在现有Windows平台基础上新增了对<a href="https://www.elecfans.com/v/tag/538/" target="_blank"><u>Linux</u></a>平台的支持。该功能还可与VS Code及其扩展生态系统直接集成。这确保了开发团队在不同操作系统下均能获得一致且高效的开发体验，同时还能够及时获得添加最新适配的器件型号和参数，以及IAR和器件供应商新增的知识。</p><p>从目前的行业趋势来看，越来越多的开发工具提供商开始转向开发平台服务模式，同时很多领先的OEM也积极订阅IAR等开发平台商的服务。这与嵌入式软件开发正逐步转向自动化、标准化和生态化的构建流程密不可分，因而这些流程越来越多地在基于云的持续集成（CI）环境中运行，最终可以为面向产业化和协同开发的项目带来极大的便利和极高的效率。</p></div>]]></description></item><item>    <title><![CDATA[UCIe桥接IP的选型与验证：行业高频问题解析]]></title>    <link>https://www.elecfans.com/d/9002833.html</link>    <guid>https://www.elecfans.com/d/9002833.html</guid>    <pubDate>2026-12-03 18:12:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>芯粒（chiplet）架构改变的不仅是功能在芯片上的划分方式，也改变了系统各组成部分之间的<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>方式。通用芯粒互连标准（UCIe）为封装内的各个芯粒提供了标准化的裸片间互连（die-to-die）链路，但芯粒内部的逻辑单元运行仍依赖AXI、CHI、CXL、PCIe或CXS这些成熟<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>。于是架构层面留下一个具体问题：既有协议域里的数据流，如何走到一条基于UCIe的链路上。</p><p>UCIe桥接IP（Bridge IP）正是为此而应运而生。它不要求每个芯粒的子系统围绕同一套接口重新设计，而是在现有的协议环境与UCIe互连之间建立连接。围绕这一角色，SmartDV提供面向AXI、CHI、CXL、PCIe和CXS的专用桥接方案，并可与UCIe 2.x、UCIe 3.x<a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>IP配合使用——这是一种模块化思路，而不是让所有芯粒实现都套用同一套固定协议栈。</p><p><img src="https://file1.elecfans.com/web3/M00/7E/5C/wKgzfmsRQA6ARkH3ABGhSgXl5co246.png" alt="图片1.png"/></p><p>桥接真正的难点落在两套需求的交界处。既有协议一侧有一致性、排序、信用、复位序列与错误等行为；UCIe一侧有Flit格式、通道配置、边带通信、重试机制与CRC等行为。任何一处处理不当，问题都会在多芯粒链路上被放大。因此验证必须覆盖整条路径：源协议域、桥接、UCIe链路与目标芯粒， 而不是只确认链路能把数据搬过去。</p><p>工程团队在选型与验证时，反复遇到的往往是同样几个具体问题：桥接IP与控制器IP之间如何分工？五种桥接方案各自适配什么样的芯粒架构？验证要深入到哪一层？以及这些思路是否只在<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>与HPC场景成立等。为了回答设计师们的问题，SmartDV收集了设计和验证过程中的一些常见问题并提供了解答。</p><ol><li><strong>什么是UCIe桥接IP？</strong></li></ol><p>UCIe桥接IP将现有协议或SoC接口连接到符合通用芯粒互连（UCIe）标准的裸片间互连（die-to-die）链路。它允许符合AXI、CHI、CXL、PCIe或CXS等协议的数据流参与基于UCIe的芯粒架构，而无需周边的子系统围绕不同接口而重新设计。</p><ol start="2"><li><strong>如果<strong><strong>一个</strong></strong>设计已有UCIe控制器IP，为什么还需要桥接IP？</strong></li></ol><p>UCIe控制器IP提供核心UCIe互连功能，而协议专用的桥接IP将该UCIe基础设施连接到周边子系统所使用的协议域。所需组合取决于架构以及需要在芯粒边界通信的接口。</p><ol start="3"><li><strong>SmartDV提供哪些UCIe桥接IP产品？</strong></li></ol><p>SmartDV目前提供AXI到UCIe桥接IP、CHI到UCIe桥接IP、CXL到UCIe桥接IP、CXS到UCIe桥接IP和PCIe到UCIe桥接IP。</p><ol start="4"><li><strong>应如何验证UCIe桥接IP？</strong></li></ol><p>验证应同时覆盖UCIe侧和相邻的协议域。团队应验证事务行为、排序、流控、数据完整性、初始化、复位、错误处理、重试、恢复、边带操作以及跨桥接的端到端行为。</p><ol start="5"><li><strong>UCIe桥接IP是否仅与AI和HPC<a href="https://www.elecfans.com/soft/data/61-62/" target="_blank"><u>设计相关</u></a>？</strong></li></ol><p>AI和HPC的确是重要的应用场景，因为它们越来越依赖模块化、高带宽的芯粒架构，但相同的UCIe桥接概念也可应用于其他多片芯SoC和系统设计，只要这些设计中存在需要通过UCIe通信的成熟协议域。</p><ol start="6"><li><strong>使用SmartDV构建模块化UCIe架构</strong></li></ol><p>SmartDV提供UCIe控制器IP、协议专用桥接IP和验证IP，支持芯粒架构从实现到验证的全过程。</p><p>浏览《面向下一代芯粒设计的SmartDV UCIe设计IP和验证IP》，了解AXI、CHI、CXL、PCIe 和CXS桥接IP如何与UCIe控制器和验证IP相结合，以满足您的多片芯架构的特定需求。</p></div>]]></description></item><item>    <title><![CDATA[华邦电子：利基存储如何接住AI浪潮？技术差异化+供应链稳健，拉动AI增长新引擎]]></title>    <link>https://www.elecfans.com/d/9002839.html</link>    <guid>https://www.elecfans.com/d/9002839.html</guid>    <pubDate>2026-12-03 18:15:00</pubDate>    <description><![CDATA[<p>
+	2026年第三季度，华邦电子Flash业务营收环比增长34%，同比增长超过200%。随着制程转换和产品结构调整，24nm产品营收贡献进一步增长，高容量NOR Flash的营收与出货占比均创新高。同期，定制化存储解决方案（CMS）业务营收环比增长50%，同比增长超过600%。20nm产品仍为该业务主要成长动能，同时<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>4/ LPDDR4销售表现强劲，16nm产品开始放量，预计自2027年起带来显著营收贡献。</p>
+<p>
+	如此强劲的业绩增长，背后是华邦电子存储产品精准地抓住<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>浪潮。华邦电子市场总监朱迪接受采访，围绕存储行业周期变化、结构性供需格局与华邦的市场策略，分享了一线观察与判断。</p>
+<p>
+	<strong>AI爆发，华邦电子抓住三方向机会</strong></p>
+<p>
+	朱迪分析，云端AI 基建带动高容量 NOR Flash需求快速攀升，云服务商算力设备单台搭载的NOR Flash容量可达512Mb以上，高容量NOR产品需求规模显著放大。根据朱迪透露，512Mb NOR产品是 AI 算力建设的核心增量，同时eS<a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>配套的8Gb、16Gb <a href="https://www.elecfans.com/tags/dram/" target="_blank"><u>DRAM</u></a> 将会成为另一块直接增量。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQXaAG4e4AAJ-F4I-5QQ610.png" alt="wKgzfWsFadKAZn8bABbQbMLu5Ik707.png"/></p>
+<p>
+	另一方面，来自行业结构性转移。头部存储厂商资源向高容量、高带宽产品倾斜，原有中低容量利基市场出现供给空白，正好由华邦承接。</p>
+<p>
+	而端侧AI是华邦长期深耕的主战场，依托与相关平台厂商的合作，覆盖工业、车载等场景，伴随客户端侧 AI 方案放量同步成长。</p>
+<p>
+	整体来看，AI 带来的存储需求分层明显，高容量 NOR、利基型 DRAM、端侧存储构成华邦增长主线。</p>
+<p>
+	<strong>CUBE/CUBE-Lite 存储方案，差异化布局端侧 AI，看好 2027 年落地提速</strong></p>
+<p>
+	面向端侧AI，华邦电子重点打造CUBE与CUBE-Lite 两大新型存储方案，二者依托先进封装、高 I/O 架构，主打高带宽、低功耗，瞄准 AR/<a href="https://www.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>、高阶摄像头、NPU 协<a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>等边缘 AI 场景，和传统 LPDDR 路线形成差异化。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQXaAXy1lAAIgF6OIKxw974.png" alt="wKgzfmsFadyAQVJfABegCedOvh0797.png"/></p>
+<p>
+	朱迪分析，其中CUBE属于深度客制化产品，采用 2.5D/3D 先进封装，逻辑层与存储层通过芯片级堆叠直连SoC，并非像 HBM那样独立放置在SoC两侧。产品可配置为 2 层、4 层，远期规划支持 8 层，拥有数量庞大的 I/O，通过提升 I/O 通道换取带宽，避免单纯拉高<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>速率带来的功耗暴涨。CUBE 不单独作为标准件对外售卖，需要和 SoC 厂商联合定义容量、通道排布，开发门槛较高，适配高端项目，目前已有多个项目推进落地。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQXeAA_ucAAIk6EISPXI749.png" alt="wKgzfWsFaeWAeslYABenUW6jzUs582.png"/></p>
+<p>
+	为降低客户落地门槛，华邦最新推出标准化版本 CUBE-Lite。不同于高度定制的 CUBE，CUBE-Lite 基于行业共性需求预先定义规格，容量主打 512Mb、1Gb、2Gb，I/O 引脚固定，无需复杂的高阶 3D 封装，开发周期更短。</p>
+<p>
+	对比 LPDDR4，CUBE-Lite 在带宽相当的前提下，依靠大量 I/O 并行，使用低速简单<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>，省去昂贵、高功耗的高速 PHY，显著降低功耗与 SoC 设计面积，非常适合电池供电的端侧 AI 设备。官方数据显示，CUBE-Lite可实现最高 8GB/s 的存储带宽，能效约为 1pJ/bit，访问延迟约 20ns，SoC <a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>功耗相比 LPDDR4X 可降低十倍以上，当前处于验证阶段，预计 2027 年上半年量产。</p>
+<p>
+	针对<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a><a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>AI 市场，朱迪也分享了客户方案取舍逻辑。MCU 内置 M<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>虽然集成度高，但容量做大之后成本高昂，且受制于逻辑制程；外挂HYPERRAM（PSRAM）搭配 Flash 则灵活性更强，容量还可按需选配，这是当前 DDR2 供给收缩之后，很多视觉 SoC 厂商的替代选择，代价是带宽相比 DDR2 存在一定折损，但可通过两颗并联增加位宽弥补性能损失。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/53/wKgzfWsRQXeAChKtAALn5oa23d4249.png" alt="wKgzfmsFae6AA4YUABc4OIw5ryA077.png"/></p>
+<p>
+	可以看到，CUBE 系列聚焦低功耗边缘AI赛道，是华邦 CMS 业务线的重要抓手，顺应存储从标准化向客制化演进的趋势。朱迪表示，行业端侧AI方案当前普遍处于起步阶段，预计这类新型内存方案将在 2027 年迎来批量落地窗口。CUBE 与 CUBE-Lite 形成高低搭配，分别服务高端定制项目与海量标准化边缘终端，构成华邦在端侧存力赛道的差异化竞争力。</p>
+<p>
+	<strong>华邦电子在利基存储赛道创新，扩产维持供应链稳健</strong></p>
+<p>
+	放眼行业，云端 AI 基建长期增长确定性较强，算力、存力需求持续上行，但短期市场波动明显。朱迪分析，进入第四季度，存储、被动元件等成本抬升，<a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>、PC 等消费终端厂商下调出货预期，涨价抑制部分需求，市场正在经历一轮阵痛的供需再平衡。价格层面，DRAM 现货价格波动较大，原厂报价平稳有部分品类小幅上行。业内也出现厂商支持低端存储、客户采用多元存储组合等应对方式，结构性紧缺仍是现阶段存储市场的主线。</p>
+<p>
+	华邦的核心定位是利基型存储厂商，而利基市场的边界是动态变化的。朱迪表示，过去行业以 <a href="https://m.elecfans.com/v/tag/9979/" target="_blank"><u>4G</u></a>b 作为通用存储与利基存储的分界线，伴随应用算力持续提升、大厂资源向高容量、高带宽产品集中，分水岭已经逐步上移至 8Gb、16Gb。利基 DRAM 整体市场占比不到DRAM市场的10%，但在这一部分市场内，客户的核心诉求不是极致低价，而是长期稳定的供货能力、可控的价格波动。</p>
+<p>
+	伴随近些年头部存储厂商陆续退出DDR3 市场，但汽车、工业等领域产品生命周期长，无法快速切换至更高规格存储。朱迪表示，华邦将持续供应 DDR3 产品，支撑未来十年需求，并将通过制程迭代，将DDR3从旧制程转向 20nm 工艺，提升产出、控制成本，保障客户长期稳定供货。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/5D/wKgzfmsRQXiAY3KoAAIUIBfrthw815.png" alt="wKgzfWsFafuAScJQABcfhXYFEIE567.png"/></p>
+<p>
+	公司层面，华邦持续推进产能扩张与产品迭代，高雄厂现有产能将扩至月产24000片，远期规划高雄厂的扩建项目也预计于2026年底动土，预计月产能规划为5万~6万片。CUBE进度如期，并预计于2027年进入量产。同时依托制程升级提升单片晶圆产出效率，缓解市场供给压力。</p>
+<p>
+	产品端，华邦 DRAM 制程由25nm演进至 20nm、16nm，功耗持续优化，契合端侧 AI 需求。此前推出的 8Gb DDR4 现已大批量生产，16Gb LPDDR4 以及堆叠的 32Gb LPDDR4 产品陆续进入量产推广阶段，精准填补行业头部厂商转向 LPDDR5、HBM 之后留下的中低容量 DDR4/LPDDR4 供给缺口。2027年华邦电子将继续聚焦于DDR4及LPDDR4系列产品。Flash 产品线同步迭代，NOR 等产品在各类平台与应用中推广提速。</p>
+<p>
+	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfWsRQXmATG0DAAJ05JMZg5o545.png" alt="wKgzfmsFageAVyLBABeNXylyaeA020.png"/></p>
+<p>
+	不过朱迪坦言，新增产能尚不足以覆盖全行业缺口，AI 发展持续分流中低容量利基存储资源。</p>
+<p>
+	面向端侧 AI 硬件，朱迪判断AI 眼镜、扫地<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>、自动割草机、3D 打印机、工业及<a href="https://m.elecfans.com/v/tag/293/" target="_blank"><u>新能源</u></a>智能设备都具备不错的成长空间。针对人形机器人应用，华邦根据产品匹配度会更多聚焦机器人小脑以及感知、视觉模组、<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机控制</u></a>等部件，依托低功耗存储产品切入。针对无屏幕、电池供电的新型多模态 AI 硬件，选型逻辑以容量为标尺，小容量场景优先 HYPERRAM，1–2GB 区间适配 CUBE-Lite或LPDDR4，更高带宽、大容量需求则选用 CUBE 方案。</p>
+<p>
+	<strong>小结：</strong></p>
+<p>
+	AI 浪潮正在重塑存储需求的底层逻辑，存力不再只是算力配套，而是决定 AI 系统落地边界的关键瓶颈，需求呈现云端高容量、端侧低功耗的二元分化格局。云端算力集群对高容量 NOR 的需求持续爆发，单台服务器固件存储容量大幅抬升；而 AI 下沉至车载、工业、AR/VR、AI 眼镜等电池供电的边缘终端，又催生了对低功耗、高能效、长供货周期的利基存储刚需。华邦电子锚定这一结构性机会，搭建了适配分层 AI 需求的产品矩阵。</p>
+<p>
+	朱迪表示，华邦不只是提供存储芯片，还可联动中介层、先进封装合作伙伴，向客户交付完整的存储集成方案，依靠深度贴身的技术支持、更快的需求响应速度构筑自身竞争力。随着全行业智能化持续下沉，中低端边缘 AI 设备的放量，也将持续为利基存储和 CUBE 系列产品打开长期增长空间。</p>]]></description></item><item>    <title><![CDATA[从 package-list 到 hook：RK3572 Ubuntu 26.04 接入 GNOME Wayland 的完整链路]]></title>    <link>https://www.elecfans.com/d/9002673.html</link>    <guid>https://www.elecfans.com/d/9002673.html</guid>    <pubDate>2026-12-03 16:14:00</pubDate>    <description><![CDATA[<p/><p style="text-align:center;"><img src="http://images.elecfans.net/uploads/20261203/968c6a12-eef1-11f1-80b8-92fbcf53809c.png" alt="968c6a12-eef1-11f1-80b8-92fbcf53809c.png"/></p><p style="text-align:justify;"><br/></p><p style="text-align:justify;">给开发板做人机交互<span style="color:rgb(58,64,52);">终端，命令行能跑起来只是第一步。客户看到的是开机后的图形界面：登录界面</span>要出现，输入账号密码后要能进桌面，应用窗口要能正常显示。</p><p style="text-align:justify;">只往系统里装一组 GNOME 软件包，往往到不了这一步。设备<span style="color:rgb(58,64,52);">节点权限、用户会话授权、Qt 与视频应用的显示变量、开机启动目标，任何</span>一处没接上，都会卡在某个环节。</p><p style="text-align:justify;">尤其是新版<span style="color:rgb(58,64,52);">GDM</span>使用动态 greeter 账号，提前给固定 gdm 账号加组，登录界面那一段仍然可能拿不到 <a href="https://www.elecfans.com/tags/gpu/" target="_blank"><u>GPU</u></a> 权限。</p><p style="text-align:justify;">本文记<span style="color:rgb(58,64,52);">录EASY E<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>灵眸科技<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>在<u>RK</u></span><u>3572 开发板的 Ubuntu 26.04 系统中接入 GNOME + Wayland 桌</u><span style="color:rgb(58,64,52);"><u>面的完整流程</u>：从软</span>件包清单、板级 overlay，到 hook 配置与板端验证，按构建顺序逐步说明。</p><p style="margin-left:0px;">[ CON<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>NTS ]</p><p style="margin-left:0px;"><strong>[01]</strong></p><p style="margin-left:0px;"><strong>软件包清单与构建引用</strong></p><p style="margin-left:0px;"><strong>[02]</strong></p><p style="margin-left:0px;"><strong>udev uaccess 动态授权</strong></p><p style="margin-left:0px;"><strong>[03]</strong></p><p style="margin-left:0px;"><strong>hook 写入 rootfs 与板端验证</strong></p><p style="margin-left:0px;"><strong>[01]</strong></p><p style="margin-left:0px;">COMPONENTS</p><h3 style="margin-left:0px;"><strong>先认清几个名字：登录界面和桌面，是两段会话</strong></h3><p style="margin-left:0px;">GDM 管登录，GNOME Shell 管桌面，Wayland 负责两者与应用之间的窗口<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>。</p><p style="text-align:justify;">第一次接触这套桌面栈，可以先把<span style="color:rgb(34,42,24);"><strong>分工</strong></span>记清楚：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>名称</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>可以怎样理解</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GDM</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">管理登录界面，登录成功后启动用户桌面；Ubuntu 中的软件包叫 gdm3。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GNOME</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">整套桌面环境，包含桌面界面、设置<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>、文件管理器等。</td></tr><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GNOME Shell / Mutter</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">前者提供桌面界面，后者管理窗口、把画面组合起来。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">Wayland</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">应用与桌面合成器之间的通信协议，让应用提交窗口画面、接收输入。</td></tr></tbody></table><p style="text-align:justify;">开机时，systemd 启动<span style="color:rgb(34,42,24);"><strong>GDM</strong></span>；用户登录后，GDM 再启动 GNOME 桌面。应用通过<span style="color:rgb(34,42,24);"><strong>Wayland</strong></span>与桌面交互，底层图形库和驱动配合完成绘图与显示。<br/></p><p style="margin-left:0px;"><strong>[02]</strong></p><p style="margin-left:0px;">PACKAGES</p><h3 style="margin-left:0px;"><strong>安装桌面软件：清单里放哪些包</strong></h3><p style="margin-left:0px;">包名不用逐个背，先按用途理解，再放进构建配置。</p><p style="text-align:justify;">在 <a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>K 的软件包清单<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">rk3572-resolute-gnome-desktop-package-list</span>中加入：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">text</span></p><p style="margin-left:0px;">dbus-user-session</p><p style="margin-left:0px;">libmali-valhall-g310-g29p1</p><p style="margin-left:0px;">gdm3</p><p style="margin-left:0px;">gnome-control-center</p><p style="margin-left:0px;">gnome-session</p><p style="margin-left:0px;">gnome-set<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>ngs-daemon</p><p style="margin-left:0px;">gnome-shell</p><p style="margin-left:0px;">gstreamer1.0-plugins-base</p><p style="margin-left:0px;">gstreamer1.0-plugins-good</p><p style="margin-left:0px;">libpam-systemd</p><p style="margin-left:0px;">librga2</p><p style="margin-left:0px;">nautilus</p><p style="margin-left:0px;">psmisc</p><p style="margin-left:0px;">xwayland</p><p style="text-align:justify;">这些包可以按<span style="color:rgb(34,42,24);"><strong>用途</strong></span>分成几组：</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>gdm3 与 gnome-* 包</strong></span></p><p style="margin-left:15px;text-align:justify;">提供登录界面、桌面和设置功能。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>dbus-user-session、libpam-systemd</strong></span></p><p style="margin-left:15px;text-align:justify;">准备桌面运行需要的通信和登录环境。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>libmali、librga2、GStreamer 插件</strong></span></p><p style="margin-left:15px;text-align:justify;">供图形和多媒体程序使用。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>nautilus、xwayland 等</strong></span></p><p style="margin-left:15px;text-align:justify;">提供文件管理器、X11 应用兼容支持和辅助工具。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>特别注意</strong></span></p><p style="margin-left:0px;">新建清单后，记得在构建配置中引用它。libmali 要沿用与本项目内核驱动匹配的版本。</p><p><br/></p><p style="margin-left:0px;"><strong>[03]</strong></p><p style="margin-left:0px;">BOARD CONFIG</p><h3 style="margin-left:0px;"><strong>添加板级配置：overlay、权限与显示环境</strong></h3><p style="margin-left:0px;">udev 规则和环境变量都在这里落地，随后由构建流程复制进 rootfs。</p><p style="margin-left:0px;"><strong>1. 让构建流程使用 RK3572 的 overlay</strong></p><p style="text-align:justify;">overlay 可以理解为“准备复制进系统的一组配置文件”。在<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">configs/easy-eai-rk3572_gstreamer-2604-cfg.sh</span>中设置：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">export OVERLAY_<a href="https://www.hqchip.com/app/1525" target="_blank"><u>SUB</u></a>_DIR="disk other rk3572"</p><p style="text-align:justify;">当前 SDK 会依次应用这三个目录，最后用<span style="color:rgb(34,42,24);"><strong>overlay/rk3572/</strong></span>补充本板配置。本次主要放入两个文件：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>SDK 中的文件</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>复制到 rootfs 后</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">overlay/rk3572/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">overlay/rk3572/etc/gnome-wayland-env.sh</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/etc/gnome-wayland-env.sh</td></tr></tbody></table><p style="text-align:justify;">前一个负责<span style="color:rgb(34,42,24);"><strong>设备权限</strong></span>，后一个负责应用的<span style="color:rgb(34,42,24);"><strong>显示环境</strong></span>。</p><p style="margin-left:0px;"><strong>2. 配置图形设备权限</strong></p><p style="text-align:justify;">桌面程序要使用 GPU，除了驱动正常，还需要有权限访问相关设备。本文主要处理以下设备节点：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>设备节点</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>用途</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/mali0</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">访问 Mali GPU。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/<a href="https://www.elecfans.com/tags/dma/" target="_blank"><u>dma</u></a>_heap/system</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">分配图形处理所需的内存缓冲区。</td></tr><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">/dev/dma_heap/system-uncached</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">本平台提供的另一类内存缓冲区分配<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>。</td></tr></tbody></table><p style="text-align:justify;">在<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">overlay/rk3572/etc/udev/rules.d/70-rk3572-gpu-permissions.rules</span>中添加：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">udev</span></p><p style="margin-left:0px;"><a href="https://www.hqchip.com/app/1703" target="_blank"><u>AC</u></a>TION!="remove", KERNEL=="mali0", GROUP="video", MODE="0660", TAG+="uaccess"</p><p style="margin-left:0px;">ACTION!="remove", SUBSYSTEM=="dma_heap", KERNEL=="system|system-uncached", GROUP="video", MODE="0660", TAG+="uaccess"</p><p style="text-align:justify;">每条规则可以分成两部分：<span style="color:rgb(34,42,24);"><strong>先匹配设备，再设置权限</strong></span>。同一行的匹配条件都满足时，后面的设置才会生效。</p><p style="margin-left:0px;"><strong>先看设备怎么匹配</strong></p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>ACTION!="remove"</strong></span></p><p style="margin-left:15px;text-align:justify;">!= 表示“不等于”，设备移除时不应用这条规则。对于 <a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>d（设备加入）、change（设备状态变化）等事件，还需要继续检查其余条件。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>KERNEL=="mali0"</strong></span></p><p style="margin-left:15px;text-align:justify;">匹配内核设备名为 mali0 的设备，对应这里的 /dev/mali0。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>SUBSYSTEM=="dma_heap"</strong></span></p><p style="margin-left:15px;text-align:justify;">只匹配 DMA Heap 子系统中的设备。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>KERNEL=="system|system-uncached"</strong></span></p><p style="margin-left:15px;text-align:justify;">其中的 | 表示“或者”，匹配名为 system 或 system-uncached 的设备，对应表中的两个 DMA Heap 节点。</p><p style="margin-left:0px;"><strong>再看权限怎么设置</strong></p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>GROUP="video"</strong></span></p><p style="margin-left:15px;text-align:justify;">把设备节点的所属用户组设为 video。</p><p style="margin-left:0px;"><br/><span style="color:rgb(34,42,24);"><strong>MODE="0660"</strong></span></p><p style="margin-left:15px;text-align:justify;">设置基础权限，允许设备所有者和所属组读写，其他用户没有基础访问权限。后续还可以通过 ACL 为指定用户增加权限。</p><p style="text-align:justify;">最后看<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">TAG+="uaccess"</span>。</p><p style="text-align:justify;">这里的 TAG 是设备<a href="https://m.hqchip.com/tags" target="_blank"><u>标签</u></a>，+= 表示追加。因此，这行配置就是给设备加上一个名为 uaccess 的标签。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>设计要点</strong></span></p><p style="margin-left:0px;">加标签本身不会直接授予访问权限。它告诉系统：这个设备需要根据当前本地活动会话，为实际用户配置访问权限。</p><p style="text-align:justify;">可以简单理解为三个步骤：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">udev 标记设备：给匹配的设备加上 uaccess 标签。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">logind 确认用户：确定当前哪个用户正在使用对应的本地会话。</p><p><span style="color:rgb(109,139,31);"><strong>[03]</strong></span></p><p style="margin-left:0px;">通过 ACL 授权：为这个用户增加设备访问权限。ACL 可以先理解为“针对具体用户的额外权限记录”。</p><p style="text-align:justify;">设备规则和会话条件满足后，系统会按实际活动用户管理权限，并在会话切换时更新授权。这里更新的是<span style="color:rgb(34,42,24);"><strong>动态 ACL</strong></span>，不会取消 video 组原有的访问权限。相关机制见systemd 的设备授权说明。</p><p/><p style="margin-left:0px;"><strong>3. 登录界面也有自己的账号</strong></p><p style="text-align:justify;">greeter 就是输入用户名和密码的登录界面。虽然这时还没登录，但界面已经在绘图、接收键盘和鼠标输入，所以运行它的程序也需要一个<span style="color:rgb(34,42,24);"><strong><a href="https://www.elecfans.com/v/tag/538/" target="_blank"><u>Linux</u></a> 用户身份</strong></span>。</p><p style="text-align:justify;">传统方案通常提前创建 gdm 或 Debian-gdm 这样的固定账号。较新的 GDM 则可以在启动登录界面时按需分配专用身份，这就是<span style="color:rgb(34,42,24);"><strong>动态 greeter 账号</strong></span>，实际名称可能是 gdm-greeter。</p><p style="text-align:justify;">以日常账号 lmo 为例：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>当前阶段</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>界面使用谁的身份</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">停留在登录界面</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">GDM 为 greeter 准备的专用账号。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">登录进入桌面</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">lmo 账号。</td></tr></tbody></table><p style="text-align:justify;">登录后，GDM 为 lmo 启动用户桌面，greeter 账号不会被改名成 lmo。因此，如果只执行：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">usermod -aG video,render gdm</p><p style="text-align:justify;">修改的只是名为 gdm 的账号。<span style="color:rgb(34,42,24);"><strong>实际登录界面若使用另一个动态身份，给 gdm 加组就不一定能解决它的设备权限。</strong></span></p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>排障提示</strong></span></p><p style="margin-left:0px;">排查时要看进程实际使用哪个账号，不能只凭名字猜。这也是前面使用 uaccess 的原因：即使登录界面使用动态 greeter 账号，也可以根据实际的本地活动会话获得设备授权，不必提前写死用户名。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>注意</strong></span></p><p style="margin-left:0px;">规则名使用 70- 开头，是为了在当前系统的 73-seat-late.rules 处理授权前加上标签。换用其他系统时，要检查实际规则顺序。</p><p style="margin-left:0px;"><strong>4. 调整 Qt 和视频应用的显示环境</strong></p><p style="text-align:justify;">原来的 Qt 配置可能让程序直接向屏幕输出。现在使用 GNOME Wayland 桌面，应用应把窗口交给桌面显示，因此先清除旧设置。</p><p style="text-align:justify;">gnome-wayland-env.sh 中的主要内容如下：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">unset QT_QPA_PLATFORM</p><p style="margin-left:0px;">unset QT_QPA_FB_DRM</p><p style="margin-left:0px;">unset QT_QPA_EVDEV_TOUCHSCREEN_PA<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>ETE<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a></p><p style="margin-left:0px;">unset QT_QPA_FB_NO_LIBINPUT</p><p style="margin-left:0px;"><br/></p><p style="margin-left:0px;">export AUTOVIDEOSINK_PREFERRED=waylan<a href="https://www.elecfans.com/tags/dsi/" target="_blank"><u>dsi</u></a>nk</p><p style="margin-left:0px;">export PLAYBIN2_PREFERRED_VIDEOSINK=waylandsink</p><p style="text-align:justify;">前四行清除旧的 Qt 显示设置，后两行让支持这些变量的厂商 GStreamer 实现优先使用<span style="color:rgb(34,42,24);"><strong>waylandsink</strong></span>，把视频显示在 Wayland 窗口中。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>注意</strong></span></p><p style="margin-left:0px;">这个脚本不会自动执行。在桌面会话中启动应用前，需要在同一个终端或启动脚本里加载：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">. /etc/gnome-wayland-env.sh</p><p style="text-align:justify;">随后再运行应用。Qt 程序还需要安装匹配的<span style="color:rgb(34,42,24);"><strong>Wayland 平台插件</strong></span>；仅清除变量，并不能保证它一定改用 Wayland。</p><p><br/></p><p style="margin-left:0px;"><strong>[04]</strong></p><p style="margin-left:0px;">BOOT HOOK</p><h3 style="margin-left:0px;"><strong>设置开机进入桌面：hook 要接在哪里</strong></h3><p style="margin-left:0px;">构建阶段写进 rootfs，GDM 只在板端启动，不在 chroot 里启动。</p><p style="text-align:justify;">软件和配置放好后，用<span style="background-color:rgb(248,249,244);color:rgb(95,122,31);">hook-resolute-config-desktop.sh</span>完成最后的设置，完整脚本放在附录。</p><p style="text-align:justify;">hook 就是构建流程在指定阶段调用的脚本。这里用 chroot 把目标 rootfs 临时当作根目录来执行配置，将设置写进准备烧录的系统。</p><p style="text-align:justify;">脚本需要两个变量：</p><table style="border-top:2px solid rgb(162,195,56);"><thead><tr><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>变量</strong></th><th style="background-color:rgb(34,42,24);padding:9px 12px;"><strong>填什么</strong></th></tr></thead><tbody><tr><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">SYSROOT</td><td style="border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">目标 rootfs 目录。</td></tr><tr><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">USER_NAME</td><td style="background-color:rgb(248,249,244);border-bottom:1px solid rgb(227,232,213);padding:8px 12px;">已创建的桌面用户名，例如 lmo。</td></tr></tbody></table><p style="text-align:justify;">它主要做三件事：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">检查桌面软件、账号和板级配置是否准备好。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">为桌面用户及软件包定义的固定 GDM 账号补充 video、render 组。</p><p><span style="color:rgb(109,139,31);"><strong>[03]</strong></span></p><p style="margin-left:0px;">选择 GDM，并把默认启动目标设为 graphical.target，让系统开机进入图形登录流程。</p><p style="text-align:justify;">把 hook 放到 SDK 使用的脚本目录，并按项目方式接入构建流程。<span style="color:rgb(34,42,24);"><strong>它应在软件包安装、用户创建和 overlay 应用之后执行。</strong></span>构建日志中也要能看到它被调用。</p><p style="margin-left:0px;"><span style="background-color:rgb(162,195,56);color:rgb(255,255,255);"><strong>脚本的适用前提</strong></span></p><p style="margin-left:0px;">附录要求 /usr/lib/sysusers.d/gdm3.conf 存在、其中有 u 开头的账号定义，且该账号已经创建。新版 GDM 可能不再提供固定账号，换用其他软件包版本时，需要核对并调整这部分检查。动态 greeter 的权限仍按前面的会话授权处理。</p><p><img src="http://images.elecfans.net/uploads/20261203/96ddeeb4-eef1-11f1-80b8-92fbcf53809c.png" alt="96ddeeb4-eef1-11f1-80b8-92fbcf53809c.png"/></p><p style="text-align:justify;">复用这份配置时，还要核对 hook-trixie-add-repo-easy-eai.sh 实际添加的软件源是否适用于 Ubuntu 26.04。</p><p><br/></p><p style="margin-left:0px;"><strong>[05]</strong></p><p style="margin-left:0px;">VERIFY</p><h3 style="margin-left:0px;"><strong>重新构建并验证：构建日志和板端效果一起看</strong></h3><p style="margin-left:0px;">先确认产物正确，再上板看登录与桌面。</p><p style="text-align:justify;">在构建主机上，使用当前 SDK 的入口重新构建 rootfs：</p><p><span style="background-color:rgb(255,95,86);">.</span><span style="background-color:rgb(255,189,46);">.</span><span style="background-color:rgb(39,201,63);">.</span><span style="color:rgb(100,116,139);">bash</span></p><p style="margin-left:0px;">./build.sh rootfs</p><p style="text-align:justify;">确认三件事：软件包安装成功、两个板级文件已复制、hook 已执行。随后按项目原有流程打包并烧写。</p><p style="text-align:justify;">上电后重点看两点：</p><p><span style="color:rgb(109,139,31);"><strong>[01]</strong></span></p><p style="margin-left:0px;">开机是否进入 GDM 登录界面，而不是停在命令行。</p><p><span style="color:rgb(109,139,31);"><strong>[02]</strong></span></p><p style="margin-left:0px;">登录后是否进入 GNOME Wayland 桌面，应用窗口能否正常显示，视频能否走 waylandsink 输出。</p><p><br/></p><p style="margin-left:0px;"><strong>[06]</strong></p><p style="margin-left:0px;">SUMMARY</p><h3 style="margin-left:0px;"><strong>结语</strong></h3><p style="text-align:justify;">把图形桌面接进<a href="https://bbs.elecfans.com/group_1121" target="_blank"><u>嵌入式</u></a> Linux，工作量主要集中在三处：<span style="color:rgb(34,42,24);"><strong>软件清单、设备权限与会话授权、开机启动链</strong></span>。这三处拆开处理后，每一段都能单独验证：包有没有装、udev 规则有没有命中、greeter 用的是哪个账号、默认启动目标改没改。</p><p style="text-align:justify;">这套排查路径换到别的桌面环境或别的 SoC 时同样适用。动态 greeter 带来的权限问题，用 uaccess 按活动会话授权来处理，比把用户名写死在组配置里更贴近实际运行过程。</p><p style="margin-left:0px;"/>]]></description></item><item>    <title><![CDATA[STM8L052C6实测：8位低功耗MCU的性价比天花板，电池供电项目必看]]></title>    <link>https://www.elecfans.com/d/9002583.html</link>    <guid>https://www.elecfans.com/d/9002583.html</guid>    <pubDate>2026-12-03 16:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002583" value="https://file.elecfans.com/web1/M00/9F/50/pIYBAF1BD6OANQZ4ABRN2Xe11qc097.pdf"/><h1><a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM8</u></a>L052C6实测：8位低功耗<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的性价比天花板，电池供电项目必看</h1>
 <p>最近在做一款电池供电的智能冷水表方案，选MCU的时候把ST的低功耗8位机翻了个遍，最终敲定了STM8L052C6这颗料。用了3个多月跑下来功耗、性能都超出预期，整理了下手册里的核心参数和实际使用的踩坑点，给做低功耗项目的兄弟们做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002583" target="_blank">STM8L052C6T6.pdf</a></p>
 <hr/>
 <h2>一、为啥选这颗？兼容属性直接拉满</h2>
@@ -2295,578 +2517,4 @@ delay_ms(2);</code></pre>
 <li>工业类：设备状态监测、机器人碰撞检测、地震成像、冲击检测</li>
 <li>汽车类：车载ANC、车身振动监测</li>
 </ul>
-<p>你们要是用这颗踩过什么其他坑，也可以在评论区聊，我整理的漏了的也欢迎补充~</p>]]></description></item><item>    <title><![CDATA[玻璃基板TGV工艺技术讲解]]></title>    <link>https://www.elecfans.com/d/9002651.html</link>    <guid>https://www.elecfans.com/d/9002651.html</guid>    <pubDate>2026-12-03 16:37:00</pubDate>    <description><![CDATA[<p>
-	文章来源：学习那些事</p>
-<p>
-	原文作者：小研同学</p>
-<p>
-	本文介绍了玻璃基板工艺技术。 </p>
-<p>
-	随着<a href="https://www.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>与高性能计算芯片向大尺寸、多芯粒（Chiplet）集成方向演进，传统有机封装基板在翘曲控制、布线密度与高频损耗方面逐渐逼近极限。玻璃凭借热膨胀系数可调、表面平整度高、介电损耗低及可面板级加工等特性，被视为下一代封装基板的核心候选材料。玻璃通孔（Through Glass Via，TGV）是实现玻璃基板上下表面垂直电互连的关键结构，其工艺水平直接决定了玻璃基板的互连密度与可靠性。本文系统梳理TGV工艺的完整流程，重点阐述激光诱导深度刻蚀（LIDE）等主流成孔技术、种子层沉积与电镀填充等金属化技术，分析热<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>失配引发的典型失效机理，并总结截至2026年的产业化进展与发展趋势。</p>
-<p>
-	1 为什么要在玻璃上“打孔”</p>
-<p>
-	<a href="https://bbs.elecfans.com/group_67" target="_blank"><u>芯片封装</u></a>基板可以形象地理解为芯片的“地基”与“交通网”：它一方面在机械上承托芯片，另一方面通过多层布线把芯片上数以万计的微小焊点“扇出”到印制电路板上。长期以来，高端<a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>普遍采用以ABF（Ajinomoto Build-up Film）积层膜为代表的有机基板。然而，当封装尺寸增大到数个光罩面积、内部集成多颗计算芯粒与高带宽存储器（HBM）时，有机材料的固有短板开始显现：其模量较低、热膨胀系数（C<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>）与硅芯片差异较大，在回流焊等热过程中易发生翘曲；同时表面粗糙度限制了细线宽/线距的进一步微缩。</p>
-<p>
-	硅中介层（Silicon Interposer）配合硅通孔（TSV）虽能提供极高的布线密度，但受限于晶圆尺寸、成本高昂，且硅本身属于<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>，在高频下存在较大的衬底损耗。玻璃则兼具二者之长：它是优良的绝缘体，尺寸稳定、表面极为平整，又可以像显示面板一样以大尺寸方形面板形式加工。要让玻璃真正承担基板功能，就必须在其内部制作贯穿上下表面的导电通道——这正是TGV技术所要解决的核心问题。</p>
-<p>
-	通俗地说，TGV工艺就是“先在玻璃上打出成千上万个比头发丝还细的孔，再把孔用铜填满”，从而在玻璃两面之间搭建起垂直的<a href="https://m.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>“电梯”。看似简单的两步，背后却涉及激光物理、湿法化学、电化学沉积与热机械可靠性等多学科问题。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmAHNNAAADlPCy_rwY078.png" alt="8630620c-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图1玻璃芯基板在芯片与主板之间的位置</p>
-<p>
-	2 玻璃基板的材料特性</p>
-<p>
-	玻璃并不是一种单一材料。用于封装的玻璃主要包括硼硅酸盐玻璃、铝硅酸盐玻璃（含无碱玻璃）与熔融石英等，它们在热学、化学与力学性能上差异显著，并直接影响后续的刻蚀速率、电镀附着力与可靠性。选择玻璃种类是TGV工艺设计的第一步。</p>
-<p>
-	玻璃作为基板芯层的主要优势可概括为以下几点：</p>
-<p>
-	●热膨胀系数可调：通过调整玻璃组分，CTE可在约3～10 ppm/K范围内设计，使其与硅芯片（约2.6 ppm/K）或<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>实现更好的匹配，从而抑制翘曲。</p>
-<p>
-	●优异的介电性能：玻璃的介电常数较低且介质损耗角正切（tan δ）很小，<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>在高频下的传输损耗与串扰明显低于硅，有利于高速SerDes与毫米波<a href="https://m.elecfans.com/v/tag/105/" target="_blank"><u>射频</u></a>应用。</p>
-<p>
-	●高平整度与尺寸稳定性：玻璃表面粗糙度可达纳米级，刚度高，有利于实现更精细的线宽/线距和更高的光刻对准精度。</p>
-<p>
-	●面板级加工潜力：玻璃可加工成如510 mm × 515 mm的大尺寸面板，单位面积成本有望低于晶圆级硅中介层。</p>
-<p>
-	当然，玻璃也存在明显短板：其导热系数仅约1 W/(m·K)量级，远低于硅（约150 W/(m·K)），散热需借助金属化通孔等辅助结构；同时玻璃属于脆性材料，对微裂纹极为敏感，常常“无征兆”地断裂，这对加工、搬运和划片提出了严苛要求。</p>
-<p>
-	表1 封装基板芯层材料典型特性对比（数值为典型量级，因牌号而异）</p>
-<p>
-	</p>
-<table><tbody><tr><td>
-				性能指标</td>
-			<td>
-				玻璃</td>
-			<td>
-				硅</td>
-			<td>
-				有机（ABF/BT类）</td>
-		</tr><tr><td>
-				电学属性</td>
-			<td>
-				绝缘体</td>
-			<td>
-				半导体</td>
-			<td>
-				绝缘体</td>
-		</tr><tr><td>
-				CTE（ppm/K）</td>
-			<td>
-				约3～10，可调</td>
-			<td>
-				约2.6</td>
-			<td>
-				约10～17</td>
-		</tr><tr><td>
-				高频介电损耗</td>
-			<td>
-				低</td>
-			<td>
-				较高（衬底损耗）</td>
-			<td>
-				中等</td>
-		</tr><tr><td>
-				导热系数（W/(m·K)）</td>
-			<td>
-				约1</td>
-			<td>
-				约150</td>
-			<td>
-				约0.3～1</td>
-		</tr><tr><td>
-				表面平整度</td>
-			<td>
-				极高</td>
-			<td>
-				极高</td>
-			<td>
-				一般</td>
-		</tr><tr><td>
-				加工形态</td>
-			<td>
-				晶圆/大尺寸面板</td>
-			<td>
-				晶圆</td>
-			<td>
-				面板</td>
-		</tr><tr><td>
-				主要短板</td>
-			<td>
-				脆性、导热差、金属附着难</td>
-			<td>
-				成本高、尺寸受限</td>
-			<td>
-				翘曲、细线微缩受限</td>
-		</tr></tbody></table><p>
-	</p>
-<p>
-	3 TCV工艺总流程</p>
-<p>
-	一个完整的TGV制程通常可划分为“成孔”与“金属化”两大阶段，并穿插清洗、检测与平坦化等辅助工序。典型流程如下：</p>
-<p>
-	①来料检验与清洗：检查玻璃厚度均匀性、翘曲度与表面缺陷，去除有机污染与颗粒。</p>
-<p>
-	②通孔成形：采用激光诱导刻蚀、激光直接烧蚀或光敏玻璃等方法形成通孔或盲孔。</p>
-<p>
-	③孔形检测：测量孔径、锥度（Taper）、圆度、侧壁粗糙度，并排查微裂纹与残渣。</p>
-<p>
-	④种子层沉积：在孔壁与表面形成粘附层/阻挡层及铜种子层，为电镀提供导电起点。</p>
-<p>
-	⑤电镀填充：以保形电镀或实心填充方式将铜沉积于孔内。</p>
-<p>
-	⑥退火与平坦化：通过退火释放应力、稳定晶粒，再以化学机械抛光（CMP）去除表面多余铜层。</p>
-<p>
-	⑦双面再布线：在玻璃上下表面制作再布线层（RDL）或积层线路，完成与芯片及PCB的互连。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtmAbf71AABchffwgr4680.png" alt="8681bc92-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图2TGV实心填铜与双面再布线工艺示例（a–d）从备片、成孔和镀铜到退火、平坦化；（e–h）完成双面再布线、去胶、种子层刻蚀与钝化。</p>
-<p>
-	4 成孔工艺：如何在玻璃上打出好孔</p>
-<p>
-	成孔是TGV的“第一道关口”。玻璃硬而脆，若像PCB那样用机械钻头钻孔，极易引发崩边和微裂纹，因此业界主要依靠非接触式的激光与化学方法。评价成孔质量的核心指标包括：孔径与深宽比（Aspect Ra<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>o）、锥度、侧壁粗糙度、孔位精度、加工速度，以及是否引入微裂纹与残余应力。</p>
-<p>
-	4.1 激光诱导深度刻蚀（LIDE）</p>
-<p>
-	激光诱导深度刻蚀（Laser-Induced Deep Etching，LIDE）是目前最受关注的TGV成孔路线，由德国LPKF公司推动产业化，本质上是“激光改性+选择性湿法刻蚀”的两步法。</p>
-<p>
-	第一步：激光改性。利用超短脉冲激光（皮秒或飞秒级）并配合贝塞尔光束（Bessel Beam）等长焦深光学整形，使激光能量沿预定孔路径贯穿整个玻璃厚度。由于脉冲极短、峰值功率极高，玻璃通过多光子吸收等非线性过程在焦线区域发生局部结构改变，但此时并不去除材料，也几乎不产生热影响区。打个比方，这一步就像在玻璃内部“画出一条看不见的虚线”。</p>
-<p>
-	第二步：选择性刻蚀。将玻璃浸入氢氟酸（HF）基或氢氧化钾（KOH）基刻蚀液中。被激光改性的区域刻蚀速率显著高于未改性区域，于是刻蚀液沿着“虚线”优先向内推进，最终形成通孔。通过控制刻蚀时间即可调节孔径。</p>
-<p>
-	这一方法的突出优点是速度快、无裂纹。该类工艺的结构化速度可达约每秒5000个孔，适用于50～200 μm厚的标准封装玻璃，孔径约10～50 μm，锥角可控制在5°以内。其主要局限在于孔壁通常仍存在一定锥度，且刻蚀液属于高危化学品，需要严格的工艺安全管理。近年来，研究者通过飞秒激光单脉冲/脉冲串（Bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t）模式与KOH基各向异性刻蚀相结合，已实现更直、更小孔径的高深宽比TGV。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmARBgQAAA7vgQhZHg270.png" alt="86dd28e8-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图3LIDE工艺中的激光改性与选择性湿法刻蚀.左图虚线表示激光改性轨迹，中图箭头表示湿蚀时孔壁的扩展方向，右图为成孔后的剖面示意。</p>
-<p>
-	4.2 激光直接烧蚀</p>
-<p>
-	激光直接烧蚀（Laser Ablation）是最直观的方法：利用CO₂激光（约10.6 μm，玻璃强吸收）、紫外激光或超短脉冲激光直接将玻璃熔化、汽化去除，逐层向下推进直至打穿。其设备简单、无需湿法刻蚀，但热作用会在孔口周围形成凸起（熔渣、隆起），并在孔壁附近引入热影响区和微裂纹，孔形通常呈明显锥形。对于对可靠性要求极高的高端封装基板，单纯烧蚀往往需要配合后续刻蚀或退火修复。</p>
-<p>
-	4.3 光敏玻璃法</p>
-<p>
-	光敏玻璃（Photosensitive Glass，如Foturan等）的组分中含有感光离子。其工艺类似半导体光刻：先通过掩模进行紫外曝光，再经热处理使曝光区析出微晶相，最后利用HF选择性刻蚀晶化区域，从而一次性形成大批量孔或复杂三维结构。其优点是可并行加工、图形自由度高；缺点在于需使用特种玻璃，材料成本与可选牌号受限，难以直接匹配主流封装玻璃体系。</p>
-<p>
-	4.4 其他成孔方法</p>
-<p>
-	此外，还有喷砂（Sandblasting）、电化学放电加工（ECDM）、深反应离子刻蚀（DRIE/ICP-RIE）等路线。喷砂成本低但孔径较大、精度有限；等离子体干法刻蚀精度高但玻璃刻蚀速率慢、成本高，多用于熔融石英等特定场景。目前各类方法仍并存，业界尚未完全收敛到单一标准路线，但LIDE类“激光改性+刻蚀”方案在封装基板领域的认可度最高。</p>
-<p>
-	表2 主要TGV成孔方法对比</p>
-<p>
-	</p>
-<table><tbody><tr><td>
-				方法</td>
-			<td>
-				基本原理</td>
-			<td>
-				主要优点</td>
-			<td>
-				主要局限</td>
-		</tr><tr><td>
-				激光诱导深度刻蚀（LIDE）</td>
-			<td>
-				超快激光改性+选择性湿法刻蚀</td>
-			<td>
-				速度快、无微裂纹、孔径小</td>
-			<td>
-				存在锥度，需HF/KOH化学品</td>
-		</tr><tr><td>
-				激光直接烧蚀</td>
-			<td>
-				激光熔化/汽化去除材料</td>
-			<td>
-				工艺简单、无需湿法</td>
-			<td>
-				热影响区、熔渣与微裂纹</td>
-		</tr><tr><td>
-				光敏玻璃</td>
-			<td>
-				紫外曝光+热处理晶化+刻蚀</td>
-			<td>
-				可并行加工、图形灵活</td>
-			<td>
-				依赖特种玻璃，成本较高</td>
-		</tr><tr><td>
-				喷砂</td>
-			<td>
-				磨料高速冲蚀</td>
-			<td>
-				成本低</td>
-			<td>
-				孔径大、精度低</td>
-		</tr><tr><td>
-				干法刻蚀（DRIE等）</td>
-			<td>
-				等离子体化学/物理刻蚀</td>
-			<td>
-				侧壁质量好、精度高</td>
-			<td>
-				刻蚀速率低、成本高</td>
-		</tr></tbody></table><p>
-	</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/54/wKgzfmsRKtmAH6GoAAII-LRPqFo812.png" alt="873b670a-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图4激光诱导刻蚀形成的TGV阵列与孔截面</p>
-<p>
-	5 金属化工艺：如何把孔“填实导通”</p>
-<p>
-	5.1 核心难点</p>
-<p>
-	如果说成孔是“修路”，金属化就是“铺设电缆”。与硅相比，玻璃金属化面临两大先天困难：其一，玻璃表面极为光滑且化学惰性，铜与玻璃之间缺乏有效的化学键合与机械锚定，附着力天然较弱；其二，TGV往往具有较高的深宽比，要在细长孔壁上均匀覆盖种子层、并实现无空洞填充，难度很大。</p>
-<p>
-	5.2 种子层沉积</p>
-<p>
-	种子层是电镀的“导电起跑线”。常见方案是先以物理气相沉积（PVD，如磁控溅射）沉积钛（Ti）、铬（Cr）等粘附/阻挡层，再沉积铜种子层。由于溅射具有方向性，深孔内壁中下部覆盖往往不足，因此也会采用原子层沉积（ALD）、化学镀（Electroless Plating）或引入金属氧化物等增粘层，以提升高深宽比孔的台阶覆盖率与结合强度。</p>
-<p>
-	5.3 电镀填充</p>
-<p>
-	按照孔内铜的形态，TGV金属化主要分为两类：</p>
-<p>
-	●保形电镀（Conformal Plating）：仅在孔壁上沉积一层铜膜，孔<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>保留空腔，后续可填充树脂。其电镀时间短、热应力较小，常用于射频等对<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>承载要求不高的场景。</p>
-<p>
-	●实心填充（Full Fill）：将孔完全用铜填满，导电与导热性能更好，但必须避免孔内出现空洞（Void）与缝隙（Seam）。</p>
-<p>
-	实现无空洞实心填充的关键在于“自下而上”（Bottom-up）的超填充机制。电镀液中通常同时加入加速剂、抑制剂与整平剂三类添加剂：抑制剂优先吸附在孔口和表面以减缓沉积，加速剂在孔底富集以促进沉积，使铜像“灌水”一样从孔底逐步向上生长，避免孔口提前封口而在内部留下空洞。对于双面开口的通孔，业界还常利用“X形”或“蝴蝶形”孔型，先在孔中部形成铜桥（Bridging），再从中间向两端分别填充。</p>
-<p>
-	除电镀铜外，以导电浆料塞孔（Conductive Paste Plugging）作为替代架构也受到关注，其工艺更简单、成本更低，但电导率和可靠性仍需针对具体应用进行评估。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtqARoJPAAE8KQj9cM0204.png" alt="879bf458-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图5实心填铜和保形镀铜的TGV截面（SEM）</p>
-<p>
-	5.4 退火、平坦化与再布线</p>
-<p>
-	电镀完成后，需要进行退火以促进铜晶粒长大、释放内应力；随后通过CMP去除表面多余铜（Overburden），获得平整表面；最后在玻璃两侧制作RDL或积层线路。由于玻璃表面平整，RDL可实现比有机基板更细的线宽/线距，这也是玻璃基板提升互连密度的关键所在。</p>
-<p>
-	6 可靠性挑战与失效机理</p>
-<p>
-	TGV的可靠性问题本质上是“两种性格迥异的材料被强行绑在一起”。铜的CTE约为17 ppm/K，而封装玻璃通常仅为3～10 ppm/K。在回流焊、热循环等温度变化过程中，铜柱与周围玻璃的膨胀收缩不同步，由此产生显著的热机械应力，主要表现为：</p>
-<p>
-	●铜胀出（Cu Protrusion）：受热后铜柱沿轴向挤出玻璃表面，可能顶裂上方的RDL或介质层。</p>
-<p>
-	●界面分层：铜与玻璃（或粘附层）界面结合力不足时，在应力作用下发生剥离。</p>
-<p>
-	●玻璃开裂：通孔周围出现径向或环向裂纹；若成孔阶段已存在微裂纹，会在应力下扩展并导致整板断裂。</p>
-<p>
-	●填充缺陷诱发失效：孔内空洞和缝隙会造成<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>升高、局部过热，并成为应力集中点。</p>
-<p>
-	应对策略通常包括：优化孔形以减小应力集中、选用CTE更匹配的玻璃牌号、采用保形电镀或树脂填充降低铜体积、优化退火制度，以及在设计层面合理控制TGV间距与布局。此外，玻璃的脆性还对整个制程的搬运、夹持与划片（Dicing）提出了新要求，这往往被视为从实验室走向量产的“系统性挑战”。</p>
-<p>
-	<img src="https://file1.elecfans.com/web3/M00/7E/4B/wKgzfWsRKtqAL4tpAAC0NeW5Ntc687.png" alt="880b9182-ee44-11f1-a3b8-92fbcf53809c.png"/></p>
-<p>
-	图6温度循环后TGV邻近RDL边缘的玻璃裂纹</p>
-<p>
-	7 产业化进展</p>
-<p>
-	近年来，玻璃基板与TGV已从实验室走向中试与早期量产阶段，但各家时间表存在差异，且多次出现推迟。根据公开报道：</p>
-<p>
-	●<a href="https://www.elecfans.com/tags/intel/" target="_blank"><u>Intel</u></a>：较早公布玻璃基板路线，并于2025年初展示了可启动Windows系统的玻璃芯基板样机；业内报道其投资超过10亿美元推进量产，并与相关供应链开展TGV合作。</p>
-<p>
-	●SKC / Absolics：在美国佐治亚州建设专用玻璃基板工厂，并获得美国《芯片法案》资金支持；其量产计划曾多次推迟，2026年公开报道显示已进入客户<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>阶段，量产目标在2026年底至2027年之间。</p>
-<p>
-	●<a href="https://www.elecfans.com/tags/三星/" target="_blank"><u>三星</u></a><a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>（SEMCO）：在世宗工厂运营玻璃基板试产线，并于2026年7月与东友精细化工（Dongwoo Fine-Chem）组建玻璃芯合资企业，目标2027年下半年开始生产。</p>
-<p>
-	●大日本印刷（DNP）：于2025年12月在日本启动510 mm × 515 mm面板规格的TGV玻璃芯基板中试线，计划2026年起送样、2028财年实现全面量产。</p>
-<p>
-	●中国产业链：多家企业在玻璃原片、TGV激光设备、金属化材料与基板制造环节加速布局，部分面板级TGV设备已实现批量出货。</p>
-<p>
-	市场研究机构普遍认为，玻璃芯基板的规模化量产大致集中在2027～2030年间，台积电等头部封装厂的大规模导入可能更晚。总体而言，TGV成孔质量、金属化均匀性与热机械可靠性仍是制约其大规模产业化的关键瓶颈。</p>
-<p>
-	结论</p>
-<p>
-	TGV是玻璃基板实现垂直互连的“咽喉”工艺。从技术路线看，以LIDE为代表的“超快激光改性+选择性刻蚀”已成为高质量成孔的主流方向；金属化方面，高深宽比孔的种子层覆盖与无空洞自下而上填充是核心攻关点；可靠性方面，铜–玻璃热膨胀失配所带来的胀出、分层与开裂问题，需要从材料、结构与工艺三个层面协同解决。</p>
-<p>
-	展望未来，TGV技术将朝着更小孔径、更高深宽比、更大面板尺寸与更高良率的方向发展，并与<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>共封装、高频射频等新兴应用深度融合。随着设备、材料与工艺标准的逐步成熟，玻璃有望成为继有机基板与硅中介层之后，支撑<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代先进封装的新一代基础材料。</p>]]></description></item><item>    <title><![CDATA[南京要造1000亿鸿蒙产业，最缺的是老师]]></title>    <link>https://www.elecfans.com/d/9002720.html</link>    <guid>https://www.elecfans.com/d/9002720.html</guid>    <pubDate>2026-12-03 16:38:00</pubDate>    <description><![CDATA[<p style="text-align:center;"/><p style="margin-left:0;">11月28日，南京扬子江国际会议<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a>，7600多人挤进一场技术年会。800多家企业、250多所高校院所，场面像一次<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>赶集。</p><p style="margin-left:0;">同一天，一份文件在这里发布：《南京市开源<a href="https://www.elecfans.com/v/tag/40/" target="_blank"><u>鸿蒙</u></a>智能体发展行动计划（2026—2028年）》。</p><p style="margin-left:0;">文件里有三个数字：到2028年底，开源鸿蒙智能体标杆场景10个以上，生态企业100家以上，相关企业营收规模突破1000亿元。</p><p style="margin-left:0;">1000亿。这是一座城市给一个<a href="https://m.elecfans.com/v/tag/527/" target="_blank"><u>操作系统</u></a>生态开的价码。</p><p style="margin-left:0;">而南京手里现有的牌是：50多家鸿蒙生态伙伴，150款通过<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>的软硬件产品。</p><p style="margin-left:0;">从50到100，从150款产品到1000亿，中间隔着三年。也隔着一样东西：人。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>一、先看南京手里到底有什么牌</strong></p><p style="margin-left:0;">南京敢把"千亿"写进目标，底气不是口号。</p><p style="margin-left:0;">2025年，南京软件业务收入1.02万亿元，同比增长16.7%，成为全市第一个万亿级产业集群。全市集聚重点涉软企业4900多家，软件从业人员约90万人，软件相关创新载体超过500个，其中国家级公共服务平台12个。</p><p style="margin-left:0;">在开源鸿蒙这条链上，南京也确实是少数几个跑在前面的城市：10家开源鸿蒙主仓代码核心贡献企业，150款通过开放原子开源基金会认证的软硬件产品，50家供给侧生态伙伴，数量在全国城市里居前列。</p><p style="margin-left:0;">90万软件从业人员。这是全国任何一座城市都会羡慕的人力池。</p><p style="margin-left:0;">但我想问一个不太客气的问题：这90万人里，真正在开源鸿蒙上写过一行代码、调过一个驱动、提交过一次合并请求的，有多少？</p><p style="margin-left:0;">软件人从来不等于底座人。</p><p style="margin-left:0;"><strong>二、十大场景里，"教育"被单独列了一条</strong></p><p style="margin-left:0;">这次同步发布的，是南京十大领域开源鸿蒙场景：地铁、城建、工业、文体、医疗、教育、警务、水务、电力、智慧园区。</p><p style="margin-left:0;">每一条都写着具体去处。地铁，试点建设鸿蒙绿智车站，<a href="https://m.elecfans.com/v/tag/107/" target="_blank"><u>手机</u></a>和闸机基于"开源鸿蒙+星闪"自动配对，身份识别和支付一起完成，老人不用再翻手机找乘车二维码，走过去就是无感通行。工业，构建"钢鸿OS"钢铁行业发行版。文体，在老门东做商户、闸机、文创终端互联的文旅服务网。</p><p style="margin-left:0;">场景就是订单。这是开源生态最缺的东西，比代码稀缺得多。</p><p style="margin-left:0;">目前南京已协同推动政务与公共服务领域超过400款移动端应用完成鸿蒙适配，地铁、青奥体育公园等场景也在推进。企业拿到的不只是补贴，是真实环境里的验证机会。</p><p style="margin-left:0;">十大场景里，"教育"这一条最特别。其他九条写的是采购和建设，它写的是培养。</p><p style="margin-left:0;">一座城市把教育写进产业行动计划，说明它已经意识到：订单可以靠文件下发，人不行。</p><p style="margin-left:0;"><strong>三、全国这张人才网，盘子已经不小</strong></p><p style="margin-left:0;">先看供给端的家底。截至今年11月，开源鸿蒙社区汇聚760多家社区伙伴、1.4万多名代码贡献者，代码规模超过1.5亿行，2600多款产品通过兼容性测评，行业发行版达到120个。</p><p style="margin-left:0;">高校侧的数字更值得细看：40多家高校技术俱乐部、110多家开发者社团、50多家技能工坊（其中还包括2所东南亚院校），开源鸿蒙的火已经点到200多所高校。</p><p style="margin-left:0;">再往外一层，鸿蒙课程已覆盖650多所高校，46万多名学生注册成为开发者。</p><p style="margin-left:0;">46万人。这个池子，全世界任何一个操作系统社区都没有。</p><p style="margin-left:0;">但盘子和底座，是两件事。盘子是选课人数，底座是能改内核的人。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>四、真正的卡点，是"谁来教"</strong></p><p style="margin-left:0;">11月28日大会现场，有一场不太起眼但很关键的仪式：开源鸿蒙教育委员会致谢仪式。新选举产生的15位委员正式履新，下设教学共建、专业建设、产教融合、运营四个工作组。</p><p style="margin-left:0;">任务写得很具体：聚焦微教材与样板课建设，保障2027年各项目落地，打通从"知识转化"到"评价认证"的教育闭环。</p><p style="margin-left:0;">请注意这个时间：2027年。也就是说，成套的微教材和可复制的样板课，最快也要一年之后才能成规模铺开。</p><p style="margin-left:0;">同一场大会上，南京大学软件学院教授武港山讲了一个闭环，八个字分四步：课堂筑基、社团孵化、真机交付、科研反哺。他以南京大学开源鸿蒙技术俱乐部为例，谈<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>时代软件工程人才怎么和生态真正接上。</p><p style="margin-left:0;">这四个词，每一个都指向同一件事：学生得摸到真机，得交出真东西。</p><p style="margin-left:0;">问题就出在这里。能带着学生做"真机交付"的老师，比会讲ArkTS语法的老师少得多。</p><p style="margin-left:0;">一个老师要从"讲页面跳转"走到"讲驱动框架、内核裁剪、分布式软总线联调"，中间隔着几个学期的自我改造。而高校的考核表上，这门课算不算成果，往往还是另一回事。</p><p style="margin-left:0;">企业招人时不看你会不会写页面。页面谁都会写。企业缺的是能把一款陌生设备从"跑不起来"调到"通过测评"的人。</p><p style="margin-left:0;"><strong>五、有一个老师，已经把教材捐进了社区</strong></p><p style="margin-left:0;">上海交通大学的夏虞斌，做了一件很多人想过但没做的事：把教材里的教学操作系统，贡献进了开源鸿蒙社区。</p><p style="margin-left:0;">去年，他还带着30多位学生，跟着华为<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>深入大厂一线做适配优化。</p><p style="margin-left:0;">这两件事合起来的意义，比"30多个学生"大得多：教学操作系统进了主线，意味着这门课的作业和社区主干代码是同一套东西。学生在课上改的一行代码，有可能真的被合并进去。</p><p style="margin-left:0;">这就是"课堂直连主线"。它一旦跑通，教材、实验、作业、评价、认证，全部可以顺着这条线重排。</p><p style="margin-left:0;">如果只有一所学校走通，它是新闻；如果有50所学校走通，它才叫生态。</p><p style="margin-left:0;"><strong>六、1000亿不是钱的问题，是定义权的问题</strong></p><p style="margin-left:0;">南京这份文件里，还有一个容易被忽略的抓手：鸿蒙OPC社区，也就是"一人公司"社区。</p><p style="margin-left:0;">今年10月，南京首家鸿蒙主题OPC社区"鸿蒙星河"在中国（南京）软件谷启动，已汇聚300多名预备开发者，落地30多款鸿蒙应用，累计下载420多万次。</p><p style="margin-left:0;">一人公司，是AI时代最真实的生产单元。它需要的不是会写页面的人，是能一个人把设备、系统、应用串起来的人。</p><p style="margin-left:0;">而这类人，恰恰在"双开源"的路线上最稀缺。</p><p style="margin-left:0;"><a href="https://m.hqchip.com/app/1378" target="_blank"><u>ARM</u></a>加开源鸿蒙这条链路上，几乎每一件事都有人做过：教材、教程、案例、标准答案。<a href="https://bbs.elecfans.com/zhuti_riscvmcu_1.html" target="_blank"><u>RISC-V</u></a>加开源鸿蒙这条链路上，很多事第一次做的人，可能就是个大三学生。</p><p style="margin-left:0;">单开源是照着别人的规则做题，双开源才有机会参与出题。1000亿的产业规模可以靠政策和订单堆出来，但规则由谁写，取决于谁先在那条空白的链路上留下第一批提交记录。</p><p style="margin-left:0;">12月2日，华为在东莞开了一场表彰大会：61987名员工、9356名研发OD人员获得"鸿蒙生态集体大功连"嘉奖，合计七万多人。同一天公布的数字是：<a href="https://m.elecfans.com/v/tag/228/" target="_blank"><u>HarmonyOS</u></a> 5、6、7终端突破1.03亿台，鸿蒙生态<a href="https://www.elecfans.com/soft/data/55-88/" target="_blank"><u>物联网</u></a>设备规模突破14.8亿台，注册开发者超过1200万，可获取的应用和元服务超过46万。</p><p style="margin-left:0;">七万多人，做成了前半场：让这个系统有人用。</p><p style="margin-left:0;">后半场是让这个系统有人改。而整个社区能改它的人，是1.4万。</p><p style="margin-left:0;"><br/></p><p style="margin-left:0;"><strong>七、给三种人的三句话</strong></p><p style="margin-left:0;">如果你是学生：别等学校把课改好。找一块开发板，把系统烧进去，把驱动点亮，把一次改动提交到主线。一份被合并的提交记录，比十张证书硬。</p><p style="margin-left:0;">如果你是老师或者院长：把一门应用课改成系统课，比新开五门应用课有用。微教材和样板课2027年落地，谁先把自己的课改到位，谁就是那批样板。</p><p style="margin-left:0;">如果你是转行者：场景清单已经列到地铁闸机、病房屏幕、老门东的闸机口。这些场景背后全是适配和联调的活，这类活不看学历，看你有没有真的坐在板子前面熬过。</p><p style="margin-left:0;">南京这份文件最狠的地方，不是1000亿这个数，而是把"场景"和"企业"写成了可考核的数字。</p><p style="margin-left:0;">数字会倒逼订单，订单会倒逼岗位，岗位会倒逼课堂。</p><p style="margin-left:0;">一座城市能给的，是场景和钱。一间教室能给的，是三年后谁来做这些场景。</p><p style="margin-left:0;">你所在学校的鸿蒙课，现在讲到第几层了？是讲页面，还是已经能带着学生摸到板子？</p><p style="margin-left:0;">评论区聊聊。觉得这篇有用，点个赞和在看，转给你们院长。</p><p style="margin-left:0;"/>]]></description></item><item>    <title><![CDATA[挖料性价比8位MCU：STM8S005C6/K6 实测级参数梳理，省得你翻100页datasheet]]></title>    <link>https://www.elecfans.com/d/9002656.html</link>    <guid>https://www.elecfans.com/d/9002656.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002656" value="http://file.elecfans.com/web2/M00/71/91/pYYBAGNOpEOAOlXAAB49pJpwn6U606.pdf"/><h1>挖料性价比8位<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>：<a href="https://bbs.elecfans.com/zhuti_stm32_1.html" target="_blank"><u>STM8</u></a>S005C6/K6 实测级参数梳理，省得你翻100页datasheet</h1>
-<p>最近给公司做小家电控制板的降本方案，之前一直用的STM8S105最近拿货价涨了快2块，翻ST官网找替代的时候发现同系列价值线的STM8S005C6/K6，外设配置几乎没砍，价格直接打了7折，啃完100页 datasheet 又跑了一周的测试，把核心参数和踩坑点整理出来，给有需要的同行省点时间。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002656" target="_blank">STM8S005K6T6C.pdf</a></p>
-<hr/>
-<h2>一、核心参数速览：和S105的差异到底在哪？</h2>
-<table>
-<thead>
-<tr>
-<th>先给大家吃定心丸：STM8S005就是S105的价值线版本，核心配置几乎完全一致，少的是一些几乎用不到的高级加密功能，对于90%的消费级、工业级控制场景完全够用：</th>
-<th>核心参数</th>
-<th>说明</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>内核</td>
-<td>16MHz STM8哈佛架构核心，3级流水线，实测跑16M的时候运算速度比同频51快2倍以上</td>
-</tr>
-<tr>
-<td>存储</td>
-<td>32KB Flash（20年数据保持）、128B 真实EEP<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>（10万次擦写寿命，做参数存储不用<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>Flash）、2KB <a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a></td>
-</tr>
-<tr>
-<td>供电</td>
-<td>2.95V~5.5V宽压，兼容3.3V和5V系统，不用额外电平转换</td>
-</tr>
-<tr>
-<td>封装</td>
-<td>两个选项：LQFP48（7x7mm，38个IO）、LQFP32（7x7mm，25个IO），板载空间够的话优先选48脚，多出来的IO做备用调试也方便</td>
-</tr>
-</tbody>
-</table>
-<p>我自己测了下，之前S105上跑的<a href="https://www.elecfans.com/tags/bldc/" target="_blank"><u>BLDC</u></a>驱动代码，直接复制到005上不用改一行，编译完大小几乎没差，运行稳定性也没区别，降本直接成功。</p>
-<hr/>
-<h2>二、设计必看核心模块：踩过的坑给你们标红了</h2>
-<h3>1. 存储模块：Bootlo<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>er开发注意UBC保护</h3>
-<p>Flash的双重保护机制对于量产产品很友好，但做Bootloader的时候很容易踩坑：</p>
-<ul>
-<li>第一层MASS保护：默认开，写Flash/EEPROM要先输密钥，避免程序跑飞刷掉固件</li>
-<li>第二层UBC用户启动区保护：可以配置最多32KB的区域为只读，我一般把Bootloader放在这个区，就算应用层固件刷挂了也能进Bootloader升级
-<blockquote>
-<p>⚠️ 踩坑提醒：UBC区设了之后，IAP模式下是擦不掉的，要改只能通过SWIM<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>烧选项字节，开发阶段别乱设，不然容易锁片。</p>
-</blockquote></li>
-</ul>
-<h3>2. <a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>模块：省成本可以不用外部晶振</h3>
-<p>四个时钟源可选，大部分场景用内部16M RC完全够：</p>
-<ul>
-<li>内部16M HSI：出厂校准±5%精度，自己通过寄存器trim之后可以做到±1%，我测过9600波特率<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a><a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>跑72小时没有出错，115200波特率的话要么trim HSI，要么加个8M外部晶振更稳</li>
-<li>128K LSI：给独立<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>和自动唤醒用，就算主时钟挂了看门狗也能正常工作</li>
-<li>时钟安全系统CSS：外部晶振停振会自动切内部HSI，不会直接死机，做工业现场设备必开这个功能。</li>
-</ul>
-<h3>3. <a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>+外设：做小功率<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>驱动直接省<a href="https://m.hqchip.com/app/1787" target="_blank"><u>驱动芯片</u></a></h3>
-<table>
-<thead>
-<tr>
-<th>最香的就是<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>TI</u></a>M1高级定时器，带4路捕获比较、3路互补输出、死区时间可调，我做100W以内的BLDC筋膜枪、小水泵驱动，直接用TIM1出PWM，不用额外加逻辑芯片，BOM直接省2块钱：</th>
-<th>外设</th>
-<th>参数</th>
-<th>适用场景</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>TIM1</td>
-<td>16位高级定时器，互补输出+死区控制</td>
-<td>电机驱动、半桥/全桥开关<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a></td>
-</tr>
-<tr>
-<td>TIM2/TIM3/TIM4</td>
-<td>通用+基础定时器</td>
-<td>普通PWM输出、计时、按键扫描</td>
-</tr>
-<tr>
-<td>UART</td>
-<td>支持LIN2.1、SmartCard、IrDA</td>
-<td>串口通信、汽车/LIN总线节点</td>
-</tr>
-<tr>
-<td>SPI</td>
-<td>最高8Mbps</td>
-<td>接屏幕、SPI Flash、<a href="https://m.elecfans.com/v/tag/105/" target="_blank"><u>射频</u></a>模块</td>
-</tr>
-<tr>
-<td><a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a></td>
-<td>最高400Kbps</td>
-<td>接<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>、EEPROM</td>
-</tr>
-<tr>
-<td>10位<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a></td>
-<td>最多10路通道，误差±1LSB</td>
-<td>电压<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>采集、NTC测温、按键AD采样</td>
-</tr>
-</tbody>
-</table>
-<hr/>
-<h2>三、低功耗参数实测：做电池供电的必看</h2>
-<table>
-<thead>
-<tr>
-<th>我测低功耗是直接焊了纽扣电池在板上，关了所有没用的外设，和datasheet给的参数差别很小，给大家做参考：</th>
-<th>低功耗模式</th>
-<th>3.3V下典型电流</th>
-<th>唤醒时间</th>
-<th>适用场景</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>运行模式（16M，Flash执行）</td>
-<td>7mA</td>
-<td>-</td>
-<td>正常工作</td>
-</tr>
-<tr>
-<td>等待模式（<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>停，外设运行）</td>
-<td>1.5mA</td>
-<td>&lt;1us</td>
-<td>短时间待机，需要外设采集数据</td>
-</tr>
-<tr>
-<td><a href="https://www.hqchip.com/app/1703" target="_blank"><u>Ac</u></a>tive Halt（调节器开）</td>
-<td>66uA</td>
-<td>1~2us</td>
-<td>需要快速唤醒的低功耗场景</td>
-</tr>
-<tr>
-<td>Active Halt（调节器关）</td>
-<td>10uA</td>
-<td>48~50us</td>
-<td>唤醒延迟要求不高的电池设备</td>
-</tr>
-<tr>
-<td>Halt（Flash掉电）</td>
-<td>4.5uA</td>
-<td>52~54us</td>
-<td>长待机场景，比如温湿度节点，纽扣电池能跑1年以上</td>
-</tr>
-</tbody>
-</table>
-<blockquote>
-<p>小技巧：低功耗模式下把没用的IO都设为模拟输入，能再省个0.5~1uA的电流。</p>
-</blockquote>
-<hr/>
-<h2>四、IO&amp;极限参数：画<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>前必核对</h2>
-<ol>
-<li><strong>IO驱动能力</strong>：有16个高灌电流IO，单脚最大灌20mA，直接驱动<a href="https://www.hqchip.com/app/1721" target="_blank"><u>LED</u></a>、小型继电器线圈不用加三极管，我做8路<a href="https://www.hqchip.com/app/1636" target="_blank"><u>LED指示灯</u></a>的项目，直接用IO驱动，省了8个限流三极管的成本。</li>
-<li><strong>ADC精度</strong>：输入阻抗小于10KΩ的时候，3.3V下最大误差2.5LSB，加个1K<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>+100nF<a href="https://www.elecfans.com/tags/电容滤波/" target="_blank"><u>电容滤波</u></a>之后，误差可以控制在1LSB以内，做普通测温、电压采集完全够用。</li>
-<li><strong><a href="https://www.elecfans.com/tags/emc/" target="_blank"><u>EMC</u></a>参数</strong>：HBM <a href="https://m.hqchip.com/app/1587" target="_blank"><u>ESD</u></a> 2KV，EFT抗扰4A级，普通消费级应用按ST官方AN2860指导布板，不用加额外ESD器件就能过CE/FCC认证，我之前做的加湿器控制板，直接过了EN55032的辐射测试。</li>
-<li><strong>复位电路</strong>：N<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>T引脚内部已经有55K上拉，外部加个10nF去耦电容就行，不用额外加上拉电阻，省BOM。</li>
-</ol>
-<hr/>
-<h2>五、开发&amp;选型碎碎念</h2>
-<ul>
-<li>开发工具：用STVD或者IAR都行，STM8的资料和例程网上一搜一大把，调试用SWIM接口，就一根线，比JTAG方便太多，成本也低。</li>
-<li><a href="https://www.elecfans.com/v/tag/1315/" target="_blank"><u>编程</u></a>：官方有免费的STVP烧写工具，量产的话也有很多第三方脱机烧录器支持，成本不高。</li>
-<li>选型建议：普通消费级场景选后缀6的版本就行，-40~85℃工作温度完全够，现在拿货价1.8~2.5块，比很多国产8位MCU还便宜，ST的供货也稳，不会动不动断货。</li>
-</ul>
-<hr/>
-<p>最近用这个MCU做了个低成本的空气炸锅控制板，成本比之前的方案降了5块多，性能完全没差。你们用STM8S005做过什么有意思的项目？有没有踩过什么奇葩坑？评论区聊聊~</p>]]></description></item><item>    <title><![CDATA[【实战分享】低功耗MEMS加速度计天花板ADXL362：用了3年我总结的踩坑指南+配置模板]]></title>    <link>https://www.elecfans.com/d/9002657.html</link>    <guid>https://www.elecfans.com/d/9002657.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002657" value="https://file1.elecfans.com/web2/M00/A8/43/wKgZomUVMROAKEYzABpeQ7IycGI750.pdf"/><h1>【实战分享】低功耗<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>加速度计天花板<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL362：用了3年我总结的踩坑指南+配置模板</h1>
-<p>做低功耗<a href="https://www.elecfans.com/tags/iot/" target="_blank"><u>IoT</u></a>、可穿戴设备的<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>应该都懂这种痛：要设备续航撑1年以上，又要24小时监测运动触发唤醒，普通加速度计要么工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>大到扛不住，要么低功耗模式玩文字游戏——靠占空比开关<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>降功耗，高频运动直接混叠，识别准确率烂得没法用。
-前几年做智能门锁项目试了十多款加速度计，最后ADXL362直接解决了我所有痛点，这几年在无线温振传感器、老人防丢器项目上反复用，踩了一堆坑，今天整理成干货给大家参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002657" target="_blank">ADXL362.pdf</a></p>
-<hr/>
-<h2>一、为什么ADXL362是低功耗场景首选？真没吹</h2>
-<p>我用过的同价位加速度计里，ADXL362的参数是真没有水分，核心优势三个：</p>
-<h3>1. 低功耗是真的，没有偷工减料</h3>
-<p>先给大家算笔账：</p>
-<ul>
-<li>100Hz输出数据率（ODR）全带宽采样，工作电流才<strong>1.8μA</strong></li>
-<li>运动唤醒模式仅<strong>270nA</strong>，比多数<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的待机电流还低</li>
-<li>待机电流低到<strong>10nA</strong>，基本等于不耗电
-最良心的是它没有靠欠采样降功耗：别家低功耗加速度计为了省电流，几秒钟才采一次样，中间把传感器关了，高频的撞击、快速运动直接混叠成噪声，做跌倒检测、振动监测根本没法用。ADXL362是全带宽连续采样，所有数据率下都不会出现混叠，运动识别准确率高了不止一个档次。</li>
-</ul>
-<h3>2. 自带一堆功能帮你省系统功耗</h3>
-<p><a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>真的懂低功耗场景的痛点，把能省MCU算力的功能全做进去了：</p>
-<ul>
-<li>可调阈值的运动/静止检测，支持参考模式（自动扣除重力加速度影响，不会因为倾斜误触发），检测到事件才唤醒MCU，不用MCU轮询读数据</li>
-<li>512样点FIFO缓存，可以存十几秒的加速度数据，MCU不用频繁醒，存满了一次读就行，功耗直接降一个数量级</li>
-<li>支持直接输出唤醒<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>控制后端<a href="https://m.hqchip.com/app/1708" target="_blank"><u>电源开关</u></a>，完全不用MCU干预，做运动触发的<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>开关，配置完就不用管了，静态功耗几乎可以忽略</li>
-<li>内置<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>，不用额外加测温芯片，还能用来校准加速度的温漂。</li>
-</ul>
-<h3>3. 性能够用，覆盖绝大多数场景</h3>
-<p>12位分辨率，±2/4/8g量程可选，±2g档精度1mg/LSB，最低噪声可以到175μg/√Hz，不管是做简单的运动唤醒，还是做<a href="https://www.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>的振动监测、跌倒检测都够用。供电范围1.6V~3.5V，直接接纽扣电池、1.8V系统都不用转电平。</p>
-<hr/>
-<h2>二、这些坑我都替你们踩过了，别再犯</h2>
-<p>调这个芯片我踩过不少莫名其妙的坑，都是不注意datasheet小字导致的，列出来给大家避坑：</p>
-<h3>1. 电源设计是重灾区</h3>
-<ul>
-<li>上电必须把电源完全放电到100mV以下，不然芯片可能起不来。如果你的电源没法自动放电，要么加个小MOS做放电电路，要么选带放电功能的<a href="https://m.hqchip.com/app/1700" target="_blank"><u>LDO</u></a>（比如ADP160），不然批量生产会出现概率性不工作的问题，查都查不到。</li>
-<li>电源旁路<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>必须紧挨着引脚放：VS和VDDIO各接一个0.1μF陶瓷电容，最好VS和VDDIO分开供电，减少数字SPI的噪声串到<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>端，不然测出来的加速度噪声会大很多。</li>
-</ul>
-<h3>2. <a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置的坑</h3>
-<ul>
-<li><strong>所有寄存器配置（除了POWER_CTL）必须先把芯片切到Standby模式再改！</strong> 我之前调了2小时，怎么改配置都不生效，翻datasheet小字才看到这个要求，浪费了一下午时间。</li>
-<li>软复位写0x52到SOFT_RESET寄存器之后，必须等至少0.5ms再操作其他寄存器，不然配置会失效。</li>
-<li>读芯片ID确认<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>正常再往下调：SPI读0x00寄存器是0xAD，0x01是0x1D，0x02是0xF2，三个值都对才是通信正常，不然先查SPI模式对不对（ADXL362用CPOL=0、CPHA=0的SPI模式，最高8MHz）。</li>
-</ul>
-<h3>3. 功能使用的坑</h3>
-<ul>
-<li>唤醒模式下活动时间寄存器不生效，只有单样本检测，要过滤误触发的话，唤醒后多采几次数据判断再触发后续操作。</li>
-<li>FIFO读必须读偶数个字节，每个样点是2字节，读奇数个字节会导致后面的数据错位。</li>
-<li>做自由落体检测直接用绝对模式的非活动检测就行，不用自己写<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>，阈值设300~600mg，时间设100~350ms，亲测准确率很高。</li>
-</ul>
-<hr/>
-<h2>三、拿来就能用的配置模板，复制过去直接用</h2>
-<p>整理了几个我常用的配置，都是实际项目验证过的，不用自己再算寄存器：</p>
-<h3>1. 自主运动唤醒开关（完全不用MCU参与）</h3>
-<p>适合做智能门锁、照明的 mo<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>on 触发，检测到动就开后端电源，静止5秒就关：</p>
-<pre><code class="language-c">// 配置步骤，默认±2g量程
-SPI_Wri<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>Reg(0x20, 0xFA); // 活动阈值250mg
-SPI_WriteReg(0x21, 0x00);
-SPI_WriteReg(0x23, 0x96); // 静止阈值150mg
-SPI_WriteReg(0x24, 0x00);
-SPI_WriteReg(0x25, 0x1E); // 静止时间30个样本，约5秒
-SPI_WriteReg(0x27, 0x3F); // 开循环模式，参考模式活动/静止检测
-SPI_WriteReg(0x2B, 0x40); // AWAKE信号映射到INT2引脚，直接接电源开关使能脚
-SPI_WriteReg(0x2D, 0x0A); // 进入唤醒模式，开始工作</code></pre>
-<p>这个配置我用在智能门锁上，CR2032电池撑了2年半还有电。</p>
-<h3>2. 自由落体检测（适合防丢器、硬盘防护）</h3>
-<pre><code class="language-c">// 配置±8g量程，100Hz ODR
-SPI_WriteReg(0x23, 0x96); // 自由落体阈值600mg
-SPI_WriteReg(0x24, 0x00);
-SPI_WriteReg(0x25, 0x03); // 自由落体时间30ms
-SPI_WriteReg(0x27, 0x04); // 开绝对模式非活动检测
-SPI_WriteReg(0x2A, 0x20); // 非活动中断映射到INT1，接MCU外部中断
-SPI_WriteReg(0x2C, 0x83); // ±8g量程，100Hz ODR
-SPI_WriteReg(0x2D, 0x02); // 进入测量模式</code></pre>
-<h3>3. 低功耗振动监测（FIFO存满唤醒MCU）</h3>
-<p>适合无线温振传感器，减少MCU唤醒次数：</p>
-<pre><code class="language-c">SPI_WriteReg(0x28, 0x02); // FIFO流模式，不存温度
-SPI_WriteReg(0x29, 0xC8); // FIFO水mark设200个样本，存满才唤醒
-SPI_WriteReg(0x2A, 0x04); // FIFO水mark中断映射到INT1
-SPI_WriteReg(0x2C, 0x13); // ±2g量程，100Hz ODR
-SPI_WriteReg(0x2D, 0x02); // 进入测量模式</code></pre>
-<p>这个配置我用在无线振动传感器上，平均工作电流1.2μA，CR2032电池用了3年还有电。</p>
-<hr/>
-<h2>四、Layout和焊接注意事项</h2>
-<ol>
-<li>芯片要放在<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>靠近固定螺丝的位置，别放在悬空的板边，不然PCB振动会引入额外的噪声，测出来的数据飘得厉害。</li>
-<li>LGA封装建议用钢网焊接，手工焊容易虚焊，峰值温度别超过260℃，时间控制在40秒以内，不然温漂会变大。</li>
-<li>地要和主地直接连，不要走细走线，减少地噪声。</li>
-</ol>
-<hr/>
-<h2>最后说两句</h2>
-<p>ADXL362唯一的缺点就是比普通加速度计贵个几块钱，但如果你的场景对功耗要求高，要续航1年以上，这几块钱绝对花得值——省下来的电池成本、系统功耗优化的时间，早把差价赚回来了。
-ADI也有便宜的评估板，EVAL-ADXL362Z breakout板才几十块钱，买回来插MCU就能测，不用自己先画板验证，省时间。
-大家用ADXL362还踩过什么坑？欢迎评论区聊聊！</p>]]></description></item><item>    <title><![CDATA[实测分享：ADXL375高量程加速度计，我踩过的那些坑和实用技巧]]></title>    <link>https://www.elecfans.com/d/9002658.html</link>    <guid>https://www.elecfans.com/d/9002658.html</guid>    <pubDate>2026-12-03 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9002658" value="https://file1.elecfans.com/web2/M00/5B/1E/pYYBAGLrv2yAZkNTAAe1ujAsz8I676.pdf"/><h1>实测分享：<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>XL375高量程加速度计，我踩过的那些坑和实用技巧</h1>
-<p>最近在做工业设备冲击预警和智能头盔碰撞检测的项目，之前试了好几个±100g的加速度计，要么抗冲击能力差摔两次就飘了，要么功耗太高电池撑不住，翻<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>选型手册挖到了这款±200g的ADXL375，前后捣鼓了两个多月，踩了不少坑，整理点实用经验给大家参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9002658" target="_blank">ADXL375.pdf</a></p>
-<hr/>
-<h2>先唠唠这个片子为啥值得用</h2>
-<p>别嫌我啰嗦，先讲几个真的用到才知道有多香的核心特性：</p>
-<ol>
-<li><strong>耐造是真的耐造</strong>：标称量程±200g，还能扛10000g的瞬时冲击，我做跌落测试的时候测试板从1.5米掉水泥地上，主控都摔脱焊了，ADXL375读出来的零偏还是正常的，完全不用怕过载烧坏。</li>
-<li><strong>功耗低到离谱</strong>：测量模式最低35μA，待机只有0.1μA，我用100mAh的纽扣电池供电，设成10Hz采样率+自动休眠，算下来能撑快一年，完全是低功耗场景的福音。</li>
-<li><strong>自带FIFO省资源</strong>：32级的硬件FIFO，不用<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>一直轮询读数据，存够了再一次性读出来，我用下来主MCU的休眠时间直接多了70%，整体功耗砍了一半都不止。</li>
-</ol>
-<hr/>
-<h2>硬件设计必踩的坑，我都帮你踩过了</h2>
-<h3>1. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>别省<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a></h3>
-<p>别光看Datasheet写的典型电路就只放0.1μF的陶瓷电容，我一开始图省事，VS脚只放了0.1μF，800Hz采样的时候噪声飘到20多mg，后来按推荐加了10μF<a href="https://m.hqchip.com/app/395" target="_blank"><u>钽电容</u></a>并联0.1μF陶瓷，噪声直接降到了标称的5mg/√Hz。
-如果是双电源设计，<strong>一定要保证VS≥VDDIO</strong>，不然上电的时候会出现总线冲突，有概率MCU读不到设备ID（正常ID是0xE5，<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>正常的第一标志）。</p>
-<h3>2. 焊接和布局要注意</h3>
-<ul>
-<li>这个片子是3<em>5</em>1mm的14脚LGA，无铅焊接峰值温度别超过260°C，高温停留时间控制在40s以内，我第一次焊的时候炉温设高了，3片里有1片零偏直接飘了2g，后来严格按Datasheet的焊接曲线走就没出过问题。</li>
-<li>布局的时候<strong>千万别把片子放在<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>悬空的位置</strong>，一定要靠近PCB的固定安装孔，我一开始放在板边，手轻轻按一下PCB都能读出20g的输出，全是PCB振动的干扰，移到靠近螺丝孔的位置之后就正常了。</li>
-</ul>
-<h3>3. <a href="https://www.elecfans.com/v/tag/13179/" target="_blank"><u>通信接口</u></a>选不对直接丢数据</h3>
-<ul>
-<li>要用到1600/3200Hz高采样率的话，直接选SPI，<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>最快400kHz最多只能跑800Hz的输出速率，再高就会丢样本。</li>
-<li>如果是SPI总线上挂了多个设备，<strong>一定要在<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>A引脚加个或门</strong>，CS拉高的时候把SDA钳位到高电平，不然其他设备的SPI通信会被ADXL375误认为是I2C的启动<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，直接把总线拉乱，这个坑我整整排查了3天！</li>
-</ul>
-<hr/>
-<h2>固件开发的实用技巧，比看Datasheet管用</h2>
-<h3>1. 基础配置流程避坑</h3>
-<p>上电默认是待机模式，要先配置好<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>（采样率、量程、中断映射这些），再把POWER_CTL寄存器的D3位（Measure位）设为1才会开始采样。
-不是特别缺电的话别开低功耗模式，我测过开了之后噪声会从5mg升到12mg左右，对精度有要求的直接用普通模式就行。</p>
-<h3>2. FIFO这么用才高效</h3>
-<p>我现在用的是Stream模式，设成存满24个样本触发水线中断，一次bu<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a>t读6*24个字节，直接省了80%的MCU交互开销。注意读的时候一定要burst读完整的6个字节（X、Y、Z各2字节），单字节读会导致FIFO里的样本丢数。</p>
-<h3>3. 零偏校准一定要做</h3>
-<p>焊完之后一定要做一次单点校准，我一般是这么操作的：</p>
-<ol>
-<li>把板子水平放在无振动的台面上，Z轴朝上</li>
-<li>连续读100次XYZ的采样值取平均，得到X0、Y0、Z0</li>
-<li>把偏移值写到OFSX/OFSY/OFSZ寄存器（寄存器比例是0.196g/LSB），校准完零偏能控制在±100mg以内，精度直接上一个台阶。
-注意寄存器的值掉电会丢，建议把校准值存在MCU的Flash里，上电自动加载。</li>
-</ol>
-<h3>4. 冲击检测参数调试技巧</h3>
-<p>我做的单冲击检测，阈值设的是50g（THRESH_SHOCK寄存器写0x32，比例是780mg/LSB），冲击最大时长设的是10ms（DUR寄存器写0x10，比例是625μs/LSB），实测准确率很高，基本不会误触发。如果要做双击检测，记得Latent和Window寄存器不要设太小，不然会把冲击回弹当成第二次冲击。</p>
-<hr/>
-<h2>最后碎碎念</h2>
-<p>这款ADXL375我用下来真的是高量程加速度计里面性价比很高的选择，比同参数的进口器件便宜近一半，稳定性还强，现在两个项目都跑了快两个月，没出过任何问题。
-大家有没有用过这款片子？或者有其他高量程<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>的使用经验？欢迎评论区一起交流踩坑经历~</p>]]></description></item>  </channel></rss>
+<p>你们要是用这颗踩过什么其他坑，也可以在评论区聊，我整理的漏了的也欢迎补充~</p>]]></description></item>  </channel></rss>
