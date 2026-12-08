@@ -1,4 +1,283 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[别再把“决策模型”和“执行外壳”混成一锅粥了！聊聊这周刷屏的“决策+Harness融合”架构 容智信]]></title>    <link>https://segmentfault.com/a/1190000048451128</link>    <guid>https://segmentfault.com/a/1190000048451128</guid>    <pubDate>2026-12-08 17:04:20</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451130" alt="【技术】决策Harness融合KV.png" title="【技术】决策Harness融合KV.png"/><br/>昨晚在公司加班做年终技术盘点，翻出半年前团队写的一套跨应用办公智能体代码，差点当场血压拉满。业务方当初不过是想让用户“在手机或车机端说一句话，自动跨文档和办公软件拉取数据并回复邮件”，结果我们硬是在应用层写了三千多行模拟点击和页面解析的“胶水脚本”，每次目标软件一升级前端样式，整个 Agent 就当场罢工，几个主力开发每天光修脆弱的爬虫路径就快把头发薅秃了。<br/>好在，这两天技术圈和产业界接连传出的新动态，终于给这种“在应用表面打补丁”的笨办法敲响了丧钟。就在12月4日，端侧操作系统领域宣布其 AI 助手工作模式正式原生接入了腾讯云 WorkBuddy、千问办公及百度搭子三大主流办公 Agent，直接把多智能体协同下沉到了系统交互层；紧接着12月6日，MiniMax 在上海西岸举办2026伙伴日，创始人不仅公开复盘了M3的得失，甚至给刚发布不久的新一代旗舰开源模型M4内部只打了“50分”，直言工程落地仍有巨大打磨空间。几乎同一时间，业内关于“决策模型与 Harness（执行外壳/调度底座）工程融合”以及个人智能体沙箱基础设施的深度探讨也迅速升温。<br/>把这几件事拼在一起看，信号再明确不过了：模型刷榜的泡沫正在退去，大家终于开始正视“模型只有50分工程及格线”的现实——真正决定智能体能不能进生产环境的，是系统级入口打通与“决策+Harness”的硬核工程底座。</p><h2>别让“百亿大脑”天天干“手动填表”的杂活</h2><p>很多技术团队在落地企业级或个人生产力 Agent 时，最容易犯的架构错误就是“脑手不分”。他们指望一个大语言模型既当运筹帷幄的“总指挥”，又当具体执行鼠标点击、接口重试、异常捕获的“流水线工人”。<br/>用生活化的场景打个比方：这就好比你请了一位顶级建筑设计师，结果天天让他亲自去工地搬砖、和水泥、校准水平仪。 不仅工钱贵得离谱，一旦工地上下雨或者砖头尺寸有点偏差（对应接口超时或权限报错），这位设计师立马在现场手足无措，甚至开始原地打转陷入死循环。<br/>这正是近期开发者社区热议的“决策模型与 Harness 融合工程”要解决的核心痛点。所谓 Harness（挽具/调度底座），你可以把它理解成套在烈马身上的缰绳和马鞍——大模型是那匹爆发力极强但容易受惊乱跑的骏马（负责意图拆解与决策），而 Harness 则是确定性的工程控制层（负责沙箱隔离、权限校验、状态机流转、错误重试与跨应用协议标准）。当操作系统层面直接开放标准 Agent 接入通道时，开发者就不再需要去写脆弱的界面模拟脚本，而是通过标准化的 Harness 底座去调度不同专长的智能体协同作战。<br/>为了方便大伙直观感受这种架构演进带来的体感差异，我把团队在真实业务流排障场景下的新旧方案对比整理成了下面这张清单（以下为典型内部工具链改造实测对比）：<br/><img referrerpolicy="no-referrer" src="/img/remote/1460000048451131" alt="【技术】决策Harness融合表格.png" title="【技术】决策Harness融合表格.png" loading="lazy"/></p><h2>拒绝“面向玄学编程”：一套解耦决策与执行的调度逻辑</h2><p>既然连头部大模型厂商在伙伴日复盘时都坦承新一代模型在真实复杂场景下只能先打“50分”，那剩下的50分就必须靠我们一线架构师用确定性的工程代码去补齐。就像公司里带团队搞项目，不能指望刚入职的新人靠自觉不犯错，必须有一套硬核的 CI/CD 流水线和代码门禁卡住底线。<br/>我们在重构内部多智能体工作流时，把“模型决策”严格限制在生成结构化动作意图（Action Plan）的范围内，而把所有的上下文注入、沙箱执行、超时熔断全部收拢进了 Harness 调度引擎。下面这段精简的 Python 伪代码，展示了这一核心控制闭环：<br/><img referrerpolicy="no-referrer" src="/img/remote/1460000048451132" alt="【技术】决策Harness融合代码.png" title="【技术】决策Harness融合代码.png" loading="lazy"/><br/>这段代码的工程哲学其实就一句话：承认大模型依然是个“50分的偏科生”，把它的创造力关进确定性 Harness 的笼子里。 当系统级入口打通了多个垂直智能体的协同通道，再加上一层严谨的沙箱与状态机护栏，原本容易在生产环境里“发疯”的 Agent，才能真正变成让开发团队睡得着觉的生产力工具。<br/>技术圈从来不缺刷屏的发布会和惊艳的榜单分数，但真正决定一个项目能不能扛住业务部门日常折腾的，永远不是模型参数量又翻了几倍，而是你有没有老老实实把决策边界、异常处理和沙箱隔离这些基础设施补齐。</p><hr/><p><strong>讨论问题：</strong></p><ol><li>随着端侧操作系统开始直接接入多家主流办公 Agent，你认为未来智能体的主战场会转向“操作系统级的统一入口与上下文调度”，还是依然由独立的垂类超级 App 主导？</li><li>在你们团队目前的 Agent 落地实践中，模型本身的能力短板和外围“Harness 调度底座（如沙箱隔离、异常重试、状态机管理）”的缺失，哪一个才是导致项目迟迟不敢全量上线的最大拦路虎？欢迎在评论区聊聊你的真实踩坑经验。</li></ol>]]></description></item><item>    <title><![CDATA[让产业经验服务业务岗位，远东基于 AgentCore 构建数字员工协作体系 阿里云云原生 ]]></title>    <link>https://segmentfault.com/a/1190000048451171</link>    <guid>https://segmentfault.com/a/1190000048451171</guid>    <pubDate>2026-12-08 17:03:39</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>作者：蒋杰、邹星宇</p><p>远东控股集团创立于 1985 年，围绕「ALL IN 电能+算力+AI」战略，深耕智能缆网、储能算力、智慧机场等领域。41 年的产业深耕，让远东积累了丰富的行业知识、业务经验与自研能力。随着 AI 进入业务一线，如何让这些积累更便捷地服务不同岗位，成为远东建设智能体与数字员工的重要目标。</p><p>这些需求分布在不同业务条线：营销人员需要持续掌握客户经营变化，销售与技术团队需要及时获取准确的产品知识，品牌、外贸等岗位需要随时查阅专业资料。过去分散在系统、文档和个人经验中的信息，需要转化为员工日常工作中可直接调用的能力。<strong>这也是企业级智能体落地时的一项共性挑战：如何把已有知识和业务经验，组织为可持续使用、维护和协作的岗位服务。</strong></p><p>围绕这一目标，远东 AI 大数据团队基于阿里云 AgentCore 智能体构建与治理平台，推进数字员工建设：由业务团队将产业经验转化为岗位任务、研究框架与专业知识，AgentCore 提供构建、协作与管理支撑，目前<strong>已在 Alibaba Cloud AgentCore 成功部署 62 个智能体、打造 10 个智能体协作团队</strong>，覆盖集团数智、采供、财务、客服等职能条线，并延伸至电缆、电池、新材料、海缆、电气等11家产业子公司，让客户研究、专业知识问答等应用逐步进入业务日常。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451173" alt="image" title="image"/></p><p><em>图1 远东生产制造车间</em></p><h2>远东集团的 AgentCore 实践：把任务、协作与治理组织起来</h2><p>对远东而言，单次问答只是数字员工服务中的一个环节。客户研究需要多个专业角色围绕同一任务分工，并持续更新信息；知识服务需要业务团队自主建设、维护专业内容；应用扩展到多个条线和子公司后，还要明确运营责任、权限与数据边界。</p><p>这些需求对应的是三类相互关联的能力：将岗位经验转化为智能体任务，将不同专业角色组织为协作团队，以及通过共同平台管理应用和访问边界。远东围绕这组需求组织数字员工建设，选择基于 Alibaba Cloud AgentCore，让工作区、智能体和智能体协作团队分别承担不同职责：</p><ul><li><strong>工作区：</strong> 按业务条线组织应用，分别管理权限与数据边界，让自主建设的应用有明确的管理范围。</li><li><strong>智能体：</strong> 承接客户洞察、交易分析、产品问答等具体任务，把业务团队定义的研究框架和专业知识转化为岗位服务。</li><li><strong>智能体协作团队：</strong> 将主理与专项角色组织到同一项工作中，支撑任务调度、专业分工和结果汇聚。</li></ul><p>业务团队负责定义需求、组织知识和维护应用，平台承载构建、运行与协作。远东已具备从需求拆解、智能体开发到上线运营的自主建设能力，并完成 33 项 AI 应用需求的系统化拆解与分级评审，项目化建设与业务团队自主推动并行。</p><p>截至 2026 年 11 月，远东在 AgentCore 累计开通 25 个工作区。从集团整体看，远东已构建覆盖约 2000 名核心员工的数字员工体系，承接日常问答、数据取用和流程报批等事务。这些数字体现建设规模与覆盖范围，应用是否有效，还要回到具体任务的质量和业务收益。</p><h3>▍<strong>把客户研究拆成专业任务，让信息持续更新</strong></h3><p>月度经营复盘与重点客户决策，需要综合客户工商档案、行业动态和历史交易数据。营销管理者、区域负责人和经营分析人员既要了解客户的经营变化，也要从中识别风险与商机。</p><p>以往，这些信息分散在多个系统，业务人员需要分头检索、交叉核验，再手工整理成文。一份调研要投入不少准备时间，而客户信息仍在持续变化；覆盖更多客户、提高更新频次，意味着反复投入搜集与整理工作。</p><p>远东把客户研究中的专业分工转化为智能体任务，在 AgentCore 上组织“研报主理智能体＋专项智能体”协作。研报主理智能体负责研究框架编排与任务调度，四类专项智能体分别承担具体工作：</p><ul><li><strong>客户洞察智能体：</strong> 监测客户经营异动。</li><li><strong>企业信息智能体：</strong> 核验工商与风险信息。</li><li><strong>客户数据智能体：</strong> 分析客户历史交易。</li><li><strong>投标分析智能体：</strong> 识别投标相关商机。</li></ul><p>从业务流程看，重点客户研究任务进入协作团队后，由主理智能体安排研究框架与专业分工，各专项智能体完成对应分析，结果汇聚为客情研报，供营销管理与经营分析人员用于月度复盘和重点客户决策。客户洞察等名称代表业务角色，工作区、智能体和协作团队则是组织这些角色的应用结构。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451174" alt="image" title="image" loading="lazy"/></p><p><em>图2 客情研报多智能体协作流程</em></p><p>研报可按重点客户清单批量生成、周期性自动更新，使客户研究从单次响应延伸为持续跟踪。客情研报与催收冲刺、经营分析等场景共享客户数据底座，已有客户信息也能复用到相关经营工作中。</p><h3>▍<strong>从翻找资料到直接提问，让专业知识服务一线</strong></h3><p>客户研究需要多个专业角色协作，液冷产品支持、品牌、外贸等场景则更关注专业知识能否及时获取。</p><p>产品参数、业务制度、操作规程与常见问题，往往散落在文档和个人经验中。一线员工遇到问题，要翻手册、问同事、找专家；已有资料不容易随用随取，专家精力也被重复咨询占用。</p><p>远东按业务域建设专属智能体：液冷产品问答服务远东电气的技术支持与销售，“远东智瞭”服务品牌条线，“外贸百问”面向外贸业务人员，各自承接本领域的专业问题。</p><p>以液冷产品知识问答智能体为例，业务条线将产品参数、操作规程及常见问题纳入知识库。员工可以围绕具体问题直接提问，获取有出处的答案，再根据引用查阅对应资料。原本需要在多份文档中翻找的信息，被组织为面向问题的知识服务。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451175" alt="image" title="image" loading="lazy"/></p><p><em>图3 液冷产品知识问答交互示意</em></p><p>产品或业务发生变化时，相关条线负责更新知识内容，智能体基于最新知识提供服务。品牌、外贸等条线同样维护各自领域的资料，让数字员工运营与日常业务维护衔接起来。</p><p>员工因此能够减少翻找文档和等待答复的时间，专家减少重复答疑；持续维护的知识内容，也有助于保持回答口径一致。知识库是否持续更新、回答是否准确、引用是否对应原文，仍需要在实际运营中检验。</p><h2>从业务提效到集团推广，让数字员工走进业务日常</h2><h3>▍<strong>客情线索报告从 2 小时缩短至 2 分钟</strong></h3><p>据远东业务团队反馈，客情线索报告过去手动搜集整理约需 2—3 小时，如今缩短至 2 分钟内，减少了信息搜集与整理的人工投入。</p><p>客户研究也从人工按需编制、单客户响应，转为多智能体协作，支持按重点客户清单批量生成、周期更新，为月度复盘和客户跟踪提供持续的信息支持。</p><h3>▍<strong>专业知识随问随取，减少一线等待与重复答疑</strong></h3><p>液冷产品支持、品牌、外贸等场景的员工，可以先向对应智能体提问，获取有出处的答案，并根据引用查阅资料，减少翻找文档和等待答复的时间。</p><p>各条线持续维护知识内容，有助于保持回答口径一致，让已有专业知识更便捷地服务一线，也减少专家的重复答疑负担。</p><h3>▍<strong>应用延伸至 11 家产业子公司，服务更多业务岗位</strong></h3><p>截至 2026 年 11 月，远东在 AgentCore 累计开通 25 个工作区，部署 62 个智能体、10 个智能体协作团队，覆盖集团数智、采供、财务、客服等职能条线，并延伸至电缆、电池、新材料、海缆、电气等 11 家产业子公司。</p><p>从集团整体看，远东已构建覆盖约 2000 名核心员工的数字员工体系，承接日常问答、数据取用和流程报批等事务。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451176" alt="image" title="image" loading="lazy"/></p><p><em>图4 客情线索报告提效与平台应用规模</em></p><h3>▍<strong>自主开发的客户经营决策项目获得行业认可</strong></h3><p>远东 AI 大数据团队基于 AgentCore 自主打造的“远东电缆客户经营决策 Agent”，获 2026 长三角企业智能体开发大赛营销售后服务场景赛道二等奖，为江苏省该赛道唯一获奖项目。</p><p>该项目打通内外部多源数据，围绕客户全景画像集成信用风险评估、经营态势监测与辅助决策能力，为客户经营提供动态信息与决策支持。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451177" alt="image" title="image" loading="lazy"/></p><p><em>图5 2026 长三角企业智能体（Agent）开发大赛营销售后服务场景赛道二等奖</em></p><h2>长期规划：从持续运营中积累资产，沉淀可复用的方法</h2><p>远东的实践回应了制造业企业的一类共同问题：专业知识已经积累，但分散在系统、文档和个人经验中；岗位需求各不相同，单个应用难以承接全部任务；应用推广后，谁维护知识、谁管理权限、谁对结果负责，又成为持续运营的挑战。</p><p>远东基于 Alibaba Cloud AgentCore 的实践将产业经验转化为岗位服务的方法：先选定具体任务与验收标准，再把专业分工组织为智能体协作；将知识维护和应用运营落实到业务条线，通过共同平台管理应用与权限；最后用工程质量与业务收益检验是否值得推广。</p><p>这一路径也有前提，企业需要具备可用的数据和专业资料，明确数据访问边界，并安排持续维护与业务验收责任。不同企业的数据基础、业务流程和运营投入不同，远东的耗时改善不能直接视为其他企业的预期收益。</p><p>随着数字员工向更多业务条线与营销片区推广，远东计划持续完善权限管理、数据安全与运维监控，推进智能体与 ERP、MES 等存量系统深度融合，在现有工作区机制上深化集团统一治理。同时，远东计划将建设中形成的知识、任务流程与协作方法整理为可复用智能体资产，复制到相近岗位与场景，减少各条线从头建设的投入。</p><p>从多角色协作的客户研究，到随问随取的专业知识服务，远东将 41 年的产业积累转化为岗位可用的数字员工能力。对同样面临知识分散、跨岗位协作与应用维护问题的制造业企业，这提供了一条 AI Agent 落地的参考路径：让企业级智能体承接具体任务，在持续维护与业务验收中积累可复用的能力。</p>]]></description></item><item>    <title><![CDATA[实测｜豆包工作台做接口测试用例，4个接口实战，聊聊能干什么，会踩哪些坑 言达 ]]></title>    <link>https://segmentfault.com/a/1190000048451251</link>    <guid>https://segmentfault.com/a/1190000048451251</guid>    <pubDate>2026-12-08 17:02:55</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <blockquote>前言：最近在用 AI 辅助写接口测试用例，经常遇到上下文串业务、输出无限发散的问题。很多人直接在普通对话里生成，结果不稳定。我用豆包工作台做了一组面向小团队的实验，只聚焦普通功能接口测试，不做深度安全渗透。本文是真实实验记录，先说结论：AI 是效率工具，不能替代测试。</blockquote><h2>一、实验方案</h2><p>工具：豆包工作台，配置固定全局提示词。<br/>核心规则：<strong>一个接口新建一条独立会话</strong>，依靠会话隔离，防止业务互相串扰。<br/>定位：小团队普通接口功能测试，安全只做基础校验，不做漏洞渗透。<br/>样本：4 个模拟接口：登录、退款、文件上传、用户资料保存。<br/>覆盖范围：正向流程、参数边界、异常返回、状态流转、并发、弱网。</p><p>前置说明：定性实验，没有真实缺陷数据，样本有限；AI 产出用例必须人工评审，不能直接执行。</p><h2>二、4 个 Demo 简要复盘</h2><p><strong>Demo1 登录接口</strong>：5 次输错锁定 15 分钟。正向、状态场景覆盖完整；文档没有定义返回码时，不会自行编造，统一放入待确认。短板是依赖文档清晰度，文档模糊就无法补齐逻辑。整体好用。</p><p><strong>Demo2 退款接口</strong>：支持全额、多次部分退款，带金额上限与并发拦截。资金风险、重复提交、金额累计的场景识别到位，缺失口径全部标记待确认。无明显翻车。整体好用。</p><p><strong>Demo3 文件上传接口</strong>：后缀白名单、5MB 上限、限流校验。边界、限流、文件名异常场景覆盖齐全；仅偶尔带出提示词残留文字，不影响业务逻辑。整体好用，微小瑕疵。</p><p><strong>Demo4 用户信息保存接口</strong>：多字段校验，包含长度、格式、特殊字符、空格差异化处理、并发弱网。等价类、边界覆盖很全；两个问题：安全术语容易混淆、容易发散到审计、底层事务这类文档没有提到的内容。后续通过增加提示词约束收敛。功能层面好用。</p><p>横向总结：没有业务逻辑上的重大错误，问题集中在术语准确性、输出边界失控。</p><h2>三、AI 的优势</h2><ol><li>场景铺得快：一次性带出正向、边界、反向、状态场景，省去大量重复梳理。</li><li>对资金、并发风险比较敏感，容易抓到人工容易漏掉的组合场景。</li><li>边界取值规范，能稳定覆盖阈值上下临界值。</li><li>不凭空编造规则，缺少定义的地方统一放到待确认清单。</li><li>会话隔离方案生效，单接口内部逻辑稳定。</li></ol><h2>四、高频踩坑点</h2><ol><li>安全术语容易混淆，越权、注入这类概念偶尔写错，影响断言判断。</li><li>容易发散，自动延伸审计、日志、底层实现等无关内容，产生噪音。</li><li>提示词里的示例内容有可能残留，影响观感。</li><li>文档模糊时，AI 不能帮你补业务口径，还是要和开发对齐。</li><li>输出容易变长，缺少“只围绕文档”的约束。</li></ol><h2>五、收敛方案</h2><ol><li>坚持一个接口一个会话，隔离上下文，成本最低。</li><li>在工作台全局提示词增加约束，限制发散、缩小安全分析范围。</li><li>统一约定：缺失口径全部归入待确认，不直接写进用例断言。</li></ol><h2>六、可直接复制：工作台提示词模板</h2><pre><code>你是一名经验丰富的软件测试工程师，擅长接口测试分析、风险识别、设计测试点与测试用例。
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[让 AI 只听你说话：防旁人打断实战 NULL ]]></title>    <link>https://segmentfault.com/a/1190000048451066</link>    <guid>https://segmentfault.com/a/1190000048451066</guid>    <pubDate>2026-12-08 18:06:44</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <blockquote>全双工语音 AI 的 barge-in 判定依赖 VAD，而 VAD 无法区分「主叫」与「旁人」。本文从判决模型出发，分析声纹验证路线的两个致命缺陷（ONNX 算子语义差异、短窗嵌入统计退化），推导目标说话人提取（TSE）为何是正解，并给出在 20ms 帧节拍的实时媒体流中落地 CPU 推理的完整工程方案。实现案例来自开源项目 SmartCall 2.1（Apache-2.0），全部数据为真实电话链路实测。</blockquote><h2>1. 问题建模：打断判决缺了一个变量</h2><p>全双工语音对话的打断（barge-in）链路可以抽象为：</p><pre><code class="text">上行音频 → VAD → P(speech) &gt; θ → 停播当前 TTS → 取消当前响应 → 处理新输入</code></pre><p>VAD 输出的是「当前帧存在语音」的概率。但合法的打断事件是一个<strong>联合事件</strong>：</p><pre><code class="text">interrupt_valid = speech_present ∧ speaker_is_target</code></pre><p>第二个合取项在链路中完全缺失。办公室免提、家庭电视、旁边同事说话，都会让第一个合取项为真，于是 AI 被旁人打断、甚至把旁人语音当成对话输入。对端到端 Speech-to-Speech 模型，问题更严重：旁人音频直接进入模型上下文，污染整通对话的语境——文本层过滤对此无效，因为不存在可过滤的中间文本。</p><p>形式化之后，技术约束也随之清晰：</p><ol><li><strong>判决延迟预算</strong>：真实主叫抢话，从开口到停播的确认延迟须维持在百毫秒级。任何引入秒级等待的方案（如等满长窗再判决）直接违反预算；</li><li><strong>模型无关</strong>：方案不得依赖特定厂商的私有参数（云端 semantic VAD、厂商声纹接口均被排除），必须同时覆盖端到端实时模型与级联 ASR→LLM→TTS；</li><li><strong>算力约束</strong>：纯 CPU、本机 ONNX 推理，单路通话的推理开销须满足 RTF &lt; 1 且留有余量（RTF = 推理耗时 / 音频时长）；</li><li><strong>可靠性偏序</strong>：防护失效的代价必须严格小于防护误伤的代价——宁可漏防，不可让主叫说不出话。</li></ol><p>候选技术路线有三类：<strong>声纹验证</strong>（判决级）、<strong>目标说话人提取</strong>（信号级）、<strong>盲分离</strong>（信号级、无注册）。下面按我们实际的探索顺序展开。</p><h2>2. 声纹验证路线：原理与两个致命缺陷</h2><h3>2.1 判决模型</h3><p>声纹验证（Speaker Verification）的方案：通话开头采集主叫音频，经说话人编码器得到注册向量 <code>e_enroll</code>；每次打断候选触发时，对候选段提取 <code>e_test</code>，计算余弦相似度：</p><pre><code class="text">cos = (e_enroll · e_test) / (|e_enroll| × |e_test|)
+cos ≥ τ → 接受打断；cos &lt; τ → 拒绝</code></pre><p>初始选型为 sherpa-onnx + CAM++ 中文模型，τ = 0.52。看起来干净利落，实测后连续暴露两个缺陷——一个在算子层，一个在统计层。</p><h3>2.2 缺陷一：ONNX AveragePool 的 ceil_mode 语义差异</h3><p>异常现象：<strong>同一段纯静音，2.0s 与 2.3s 两个版本的余弦相似度仅 0.14</strong>。相似度与内容无关，被时长相位主导。</p><p>根因在 CAM++ 的 <code>seg_pooling</code> 实现：</p><pre><code class="python">F.avg_pool1d(kernel=100, stride=100, ceil_mode=True)</code></pre><p>该层每 100 帧（约 2s 音频）聚合为一个段向量。当总帧数不是 100 的整数倍时，尾段只有 k &lt; 100 帧。PyTorch 的 <code>avg_pool1d</code> 在 <code>ceil_mode=True</code> 下对尾段按<strong>实际元素数 k</strong> 做除法；而导出 ONNX 后，AveragePool 算子对尾段仍按 <strong>kernel_size = 100</strong> 做除法。尾段贡献被系统性缩放为原来的 <code>k/100</code>：</p><pre><code class="text">PyTorch:  tail_seg = sum(frames) / k
+ONNX:     tail_seg = sum(frames) / 100     ← 衰减 k/100</code></pre><p>于是输入总时长 mod 2.0s 落在约 [0.02, 0.9]s 区间时，嵌入向量朝固定方向漂移（sherpa-onnx issue #4201，2026-11 修复）。长音频验证中尾段占比小、影响有限；但打断候选恰恰是 0.5s 上下的短窗，<strong>必然落在缺陷区间</strong>。</p><p>规避方式有三：使用修复后重新导出的模型；输入补零使时长相位对齐（注册与验证统一处理）；改用无 ceil_mode AveragePool 的 ERes2Net / ResNet34-LM。我们选了 ERes2Net 复核——但换模型只修掉了算子缺陷，统计层的缺陷是路线级的。</p><h3>2.3 缺陷二：短窗嵌入的统计退化</h3><p>说话人嵌入本质是对音频帧序列的<strong>时序统计量</strong>。窗长越短，估计方差越大：真实同说话人对的余弦分布整体下移且展宽，固定阈值 τ 下的接受率随之坍塌。</p><p>修复导出缺陷后，在 8k µ-law 电话链往返编解码条件下系统实测（20 说话人 × 8 条，Python sherpa-onnx 推理与 Java JNI 交叉核验，余弦值六位小数一致），τ = 0.52：</p><table><thead><tr><th>窗长</th><th>主叫接受率</th><th>旁人拒绝率</th><th>EER</th></tr></thead><tbody><tr><td>0.3s</td><td>6.4%</td><td>100%</td><td>22.7% @ τ0.24</td></tr><tr><td>0.4s</td><td>23.6%</td><td>99.9%</td><td>16.1% @ τ0.30</td></tr><tr><td>0.5s</td><td>40.0%</td><td>99.5%</td><td>15.2% @ τ0.34</td></tr><tr><td>1.0s</td><td>95.0%</td><td>98.0%</td><td>3.3% @ τ0.50</td></tr></tbody></table><p>三个推论：</p><ul><li><strong>1s 是达成 95%/98% 锚点的最低窗长</strong>，但等满 1s 再判决，打断延迟超出预算一个数量级；</li><li><strong>短窗不可 reject</strong>：0.5s 窗主叫接受率仅 40%，短窗拒绝意味着六成真实打断被误拒。自然短语按实际时长分桶更残酷：&lt;0.4s 的片段接受率为 0——该长度下嵌入几乎无判别力（同说话人均值 0.15–0.18 vs 异说话人 0.06–0.09）；</li><li><strong>半窗 max 救不了短窗</strong>：把 0.5s 拆成两个 0.25s 取最大相似度，实测自然片段接受率 0%、截断片段 3.6%。两个低均值高方差估计的 max 仍然低——统计退化不是切分策略问题。</li></ul><p>于是短窗只能采用 <strong>accept-only 的单边判决语义</strong>：</p><pre><code class="text">cos ≥ τ  → 提前 accept（赚延迟收益）
+cos &lt; τ  → 不 reject，段保持 pending，落回 1s 满窗或硬截止终判</code></pre><p>拒绝能力完全由长窗承担。这条路线可以运行，但「接受快、拒绝慢」的不对称性意味着旁人抑制延迟仍以秒计——防住了，但防得慢。</p><h3>2.4 路线天花板：重叠语音</h3><p>更根本的限制在判决模型本身。验证回答的是「混合音频的嵌入<strong>像不像</strong>注册人」。当主叫与旁人等响度重叠（SIR = 0dB）时，混合嵌入被两个说话人共同主导，与注册向量的相似度落在中间地带，任何阈值都无法干净切分。实测纯验证路线在重叠等响条件下的抑制率封顶 <strong>~87%</strong>。</p><p>而电话场景的旁人抢话恰恰高频出现在重叠语音中。结论：<strong>我们要的不是判决（像不像），而是重建（只留下谁）</strong>。</p><h2>3. 目标说话人提取：原理、选型与评测方法学</h2><h3>3.1 从判决到重建</h3><p>目标说话人提取（Target Speaker Extraction, TSE）的问题形式：</p><pre><code class="text">输入：混合音频 x = x_target + x_interference，注册音频 e
+输出：x_target 的估计 y</code></pre><p>模型以注册音频的说话人嵌入为条件，在流式处理混合信号时直接输出目标说话人的波形估计。与两类近亲方案的本质区别：</p><ul><li><strong>对比声纹验证</strong>：TSE 输出的是信号而非标量判决。旁人语音在信号层被抹掉，下游 VAD 根本不会触发——「谁有资格打断」被转化为「信号里还有谁」，重叠语音不再是判决盲区；</li><li><strong>对比盲分离</strong>：盲分离（如 MossFormer2）输出所有声源且存在排列问题（permutation），还需后级声纹挑选目标；TSE 以注册为条件，直接输出指定目标，天然无排列问题，且模型规模可以做得更小。</li></ul><h3>3.2 VoxLock 结构要点</h3><p>最终入选 VoxLock（REAL-TSE），关键结构参数：</p><table><thead><tr><th>维度</th><th>参数</th><th>工程意义</th></tr></thead><tbody><tr><td>骨干</td><td>causal BSRNN（band-split RNN）</td><td>频带切分 + 时/频双路 RNN 建模；<strong>因果结构</strong>不依赖未来帧，流式可用</td></tr><tr><td>规模</td><td>27M 参数，int8 ONNX</td><td>CPU 可实时</td></tr><tr><td>图结构</td><td>enroll + chunk 双图</td><td>enroll 图离线提取注册嵌入；chunk 图流式处理混合音频</td></tr><tr><td>采样率</td><td>16kHz</td><td>电话 8k 需升采样适配</td></tr><tr><td>算法延迟</td><td>24ms</td><td>不含推理耗时，仅模型感受野引入的固有延迟</td></tr><tr><td>推理框架</td><td>sherpa-onnx C++ denoiser</td><td>Java 可 JNI 直调，Python 有 LiveKit Agents 插件，双端共用模型文件</td></tr><tr><td>协议</td><td>Apache-2.0</td><td>无商用限制</td></tr></tbody></table><p>「因果」是实时场景的硬门槛：非因果模型（常见于离线分离刷榜模型）需要未来上下文，算法延迟以百毫秒计，直接吃掉打断预算。</p><h3>3.3 评测方法学：一切指标过真实电话链</h3><p>干净音频上的分离指标在电话场景一个都不作数。评测链路必须仿真完整电话信道：</p><pre><code class="text">16k 干净语料 → 降采样 8k → µ-law/A-law 量化 → 300–3400Hz 平滑 Butterworth 带通
+→ 加噪（SNR 15dB）→ 温和混响 → 解码回 16k → 模型推理 → 指标计算</code></pre><p>语料 AISHELL-3，180 条主叫样本 + 240 条旁人样本，按 SIR（信干比）聚合：</p><table><thead><tr><th>指标</th><th>SIR 5dB</th><th>SIR 0dB（等响，最坏）</th></tr></thead><tbody><tr><td>主叫可用性</td><td>98.9%</td><td>95.0%</td></tr><tr><td>旁人抑制率</td><td>98.8%</td><td>97.1%</td></tr></tbody></table><p>CPU 推理 RTF 0.368（p95 0.387）：单路通话约占 37% 单核实时算力，普通服务器可承载多路。</p><p>候选消融中被否决的方案及原因：</p><table><thead><tr><th>方案</th><th>否决原因</th></tr></thead><tbody><tr><td>MossFormer2 盲分离</td><td>分离质量 100%，但 RTF ≈ 7，CPU 无法实时</td></tr><tr><td>SpEx+（WSJ0 英文预训练）</td><td>中文域 SI-SDR 为负，跨语言失效</td></tr><tr><td>CAM++ 纯验证</td><td>短窗统计退化 + 算子缺陷 + 重叠天花板 ~87%</td></tr><tr><td>云端 semantic VAD / 声纹接口</td><td>绑定厂商，违反模型无关约束</td></tr></tbody></table><p>一个必须诚实标注的边界：VoxLock 以英文语料训练，中文属跨语言泛化；极端砖墙带通、强混响会退化。真实电话链路的平滑滤波特性恰好避开最坏区间——这也是评测必须用<strong>平滑 Butterworth</strong> 而非理想砖墙滤波的原因：仿真信道要像真实信道，而不是比真实信道更苛刻或更宽松。</p><h2>4. 实时流工程：把 CPU 推理塞进 20ms 帧节拍</h2><p>模型选型只占工作量的一小半。剩下的大半回答一个问题：<strong>如何让一个统计均值亚毫秒、但尾部不可控的 CPU 推理，运行在 20ms 一帧、绝不允许阻塞的媒体流里。</strong></p><h3>4.1 信号链与插入点</h3><pre><code class="text">电话 8k PCM
+   │
+   ▼
+升采样 16k ──► VoxLock TSE（enroll 条件提取，抹掉旁人/AI 回声）──► 降采样 8k
+   │
+   ▼
+SpeakerGate（Silero VAD + 段状态机判决）
+   │
+   ▼
+模型上行（端到端 Realtime / 级联流水线，均无感知）</code></pre><p>插入点选在<strong>音频上行最上游</strong>，这是模型无关的充分条件：下游无论什么模型，收到的都是「只剩主叫」的信号。旁人音频既不触发打断，也不进入模型上下文。门控判决逻辑零改动——它不需要知道上游发生过提取。</p><p>重采样采用轻量实现：8k→16k 线性插值（插入相邻样本均值），16k→8k 两点平均 + 幅值钳位。电话带宽 300–3400Hz，8k 奈奎斯特频率 4k 附近能量本就有限，线性插值的镜像失真落在模型不敏感的区间，无需多相滤波器组。</p><h3>4.2 注册样本的信号调理</h3><p>TSE 需要 ≥3s 注册音频，注册质量决定提取上限。最大的污染源不是环境噪声，而是 <strong>AI 自己的 TTS 回声</strong>：免提场景下播报从听筒回灌上行，若混入注册样本，模型会把 AI 音色当成目标——主叫反而被抑制，防护功能退化为「哑巴开关」。</p><p>注册采集设置四道闸（Java 侧代码节选）：</p><pre><code class="java">boolean pl = playing.getAsBoolean();
+if (pl) { lastPlayingTrueAt = System.currentTimeMillis(); }
+// 闸2：避开播报结束后 600ms 回声尾
+boolean echoTail = System.currentTimeMillis() - lastPlayingTrueAt &lt; 600;
+if (!enrolling.get() &amp;&amp; !pl &amp;&amp; !echoTail) {          // 闸1：AI 空闲
+    double r = rms(x16);
+    if (r &gt; ENROLL_RMS) {                             // 闸3：能量门限，静音不入样本
+        enroll.add(x16);
+        enrollN += x16.length;                        // 闸4：跨句累积
+    }
+    if (enrollN &gt;= ENROLL_SAMPLES &amp;&amp; enrolling.compareAndSet(false, true)) { initAsync(); }
+}
+return pcm;   // 注册完成前直通，不丢一个采样</code></pre><p>闸 4 容易被忽略：自然对话单句常不足 3s，若每句结束重置计数，注册永远攒不够。必须跨句累积同一主叫的有声帧。攒够后注册（含 enroll 图推理）在虚拟线程异步执行：写临时 WAV → 构建 denoiser → 启动提取工作线程，全程不碰媒体线程。</p><h3>4.3 线程模型：投递-取货结构与站立滞后上限</h3><p>媒体线程的铁律是<strong>只投递、不等待</strong>。同步推理的问题不在均值而在尾部：RTF 0.368 是统计均值，单帧赶上调度抖动或算力竞争时，滞后逐帧累积，表现为通话后期打断越来越慢。</p><p>解法是生产者-消费者结构 + 双有界缓冲：</p><pre><code class="java">// 媒体线程：投递输入，取货输出，两个操作都是 O(1) 非阻塞
+if (!pending.offer(x16)) {            // 输入队列容量 50 帧
+    disabled = true;                   // 队列满 = CPU 持续不足 → fail-open 直通
+    return pcm;
+}
+float[] y16 = new float[n8 * 2];
+synchronized (out) {
+    for (int i = 0; i &lt; y16.length; i++) { y16[i] = out.isEmpty() ? 0f : out.removeFirst(); }
+}
+return downsample(y16, n8);</code></pre><pre><code class="java">// 工作线程（虚拟线程）：推理 + 写入输出缓冲
+synchronized (out) {
+    for (float v : samples) { out.addLast(v); }
+    while (out.size() &gt; 3200) { out.removeFirst(); }   // 上限 200ms @16k
+}</code></pre><p>两个用实测换来的设计参数：</p><p><strong>输出缓冲上限 200ms（3200 采样 @16k）</strong>。缓冲 standing lag 的分析：worker 略慢于实时速率时，输出缓冲持续站立，媒体线程每次取到的都是「过去的提取结果」，端到端延迟增加量 ≈ 缓冲水位。最初上限 1s，实测 e2e 延迟凭空 +1s；收紧到 200ms 后最坏滞后被钳制在 200ms，超限丢最旧帧保新鲜度。正常情况下 worker 快于实时（RTF 0.368），缓冲水位近零，提取不引入可感知延迟。</p><p><strong>缺帧补静音，绝不混 raw</strong>。取货时缓冲不足则补零，保持输出流与输入流速率一致。若缺帧时回填原始音频，旁人会从缝隙漏进下游——防护出现周期性破洞，且破洞与 CPU 负载相关，难以复现排查。</p><h3>4.4 asyncio 侧的同构实现与不同陷阱</h3><p>Python 执行端（LiveKit Agents）的对应陷阱不是线程阻塞，而是<strong>事件循环阻塞</strong>：同步 ONNX 推理卡住 asyncio loop，所有协程的音频 pacing 一起抖动，听感上是电流声与长停顿。推理必须 offload：</p><pre><code class="python"># 提取推理 offload 线程，避免阻塞事件循环
+self._out.extend(await asyncio.to_thread(self._stream.push, samples))</code></pre><p>资源组织：ONNX 会话进程级共享（<code>lru_cache</code>，会话线程安全），每通电话只持有独立 stream 状态；启动时 prewarm 预加载，避免首通电话在事件循环里现场初始化模型。注册推理同样 <code>asyncio.to_thread</code> offload。</p><h3>4.5 JNI 资源生命周期：释放权归属</h3><p>一个容易写出 use-after-free 的位置：通话挂断时，媒体线程调 <code>close()</code>，而工作线程可能正在 <code>den.run()</code> 里执行 JNI 推理。若 <code>close()</code> 直接释放 denoiser，就是一次原生层悬垂指针访问。</p><p>规则：<strong>释放权归工作线程</strong>。<code>close()</code> 只置标志位、清缓冲；denoiser 在工作线程循环退出的 <code>finally</code> 中释放：</p><pre><code class="java">private void runWorker() {
+    OnlineSpeechDenoiser den = denoiser;
+    try {
+        while (!closed) { ... den.run(x16, VL_RATE) ... }
+    } finally {
+        if (den != null) { try { den.release(); } catch (RuntimeException ignored) { } }
+    }
+}</code></pre><p>异步初始化路径同理：构造期间通话已结束（<code>closed</code> 为真），新建的 denoiser 立即释放，不交给已退出的 worker。</p><h3>4.6 防哑看门狗：输入-输出能量背离检测</h3><p>TSE 存在一种静默失败模式：注册污染时把<strong>所有人</strong>都抑制掉，输出持续静音。对用户是「AI 突然聋了」，严重度高于误打断一个数量级，且无法从下游指标发现（VAD 看到的是合法静音）。</p><p>检测方法是输入-输出能量背离：</p><pre><code class="java">if (rms(x16) &gt; ENROLL_RMS &amp;&amp; rms(samples) &lt; 0.001) {
+    if (++silentStreak &gt;= 20) {        // 连续 20 帧背离 → 目标丢失
+        disabled = true;                // 降级直通防哑
+        return;
+    }
+} else { silentStreak = 0; }</code></pre><p>关键在<strong>连续性</strong>：旁人被打压的正常形态是间歇静音（主叫停顿、旁人独白），输入有声且输出静音的连续 20 帧才是目标丢失的信号。单帧背离不触发，避免把正常抑制误判为故障。</p><h2>5. 打断判决状态机</h2><p>上游提取解决「信号里只剩主叫」，门控解决「何时算一次合法打断」。后者是一个带迟滞、带硬截止的段状态机。</p><h3>5.1 VAD 参数与迟滞</h3><p>Silero VAD v5 ONNX，16kHz，512 采样窗口 + 64 采样上下文（32ms 步进）。双阈值迟滞：激活 0.5 / 去激活 0.35，避免概率在单阈值附近抖动导致段频繁开合。最短语音 50ms 滤除瞬时脉冲，段尾静音 500ms 判断句结束。模型文件加载前做 SHA-256 校验，防文件替换导致的静默行为漂移。</p><h3>5.2 段状态与 HOLD 时序</h3><p>段状态四元：<code>DIRECT / HOLD / ACCEPTED / REJECTED</code>。AI 空闲时新段直接 <code>DIRECT</code> 放行；AI 播报中新段进入 <code>HOLD</code>——音频帧暂存不发往模型，等待判决：</p><pre><code class="java">private void judge(Segment candidate) {
+    // VoxLock 上游已提取主叫，VAD 有声即接受（低打断延迟）；
+    // VoxLock 未激活时同样接受（等同关闭防护，直通普通打断）
+    int voiced = candidate.totalSamples - candidate.quiet;
+    if (voiced &gt;= RATE / 5) { accept(candidate); }   // 有声累计 ≥ 200ms
+}</code></pre><p>时序参数及其依据：</p><table><thead><tr><th>参数</th><th>值</th><th>依据</th></tr></thead><tbody><tr><td>有声确认窗</td><td>200ms</td><td>瞬时噪声（咳嗽、碰撞）与真实抢话的分界；与 Python 侧 min_duration 对齐</td></tr><tr><td>句首前缀</td><td>3 帧（60ms）</td><td>HOLD 建立时把起点前帧一并纳入，保住句首辅音</td></tr><tr><td>硬截止</td><td>onset + 2.2s</td><td>任何情况下不允许无限期扣押用户音频</td></tr><tr><td>HOLD 缓冲上限</td><td>250 帧（5s）</td><td>内存护栏，超限走故障路径；硬截止保证实际到不了</td></tr></tbody></table><p>注意判决语义：因为上游已是纯主叫信号，门控<strong>不再做声纹复核</strong>——有声即接受。这是「提取前移」带来的化简：判决级防护的复杂度（阈值、窗长、accept-only）整体消失，只保留时序确认。真实主叫的打断确认延迟 = VAD 起点 + 200ms，与关闭防护时一致，<strong>防旁人没有向正常打断收税</strong>。</p><h3>5.3 取消时序：协调 token 与能量闸</h3><p>accept 之后要停播旧响应、放行持有帧，顺序在两种模式下不同：</p><p><strong>协调模式</strong>（端到端 Omni 类，支持响应级取消确认）：HOLD 建立时记录 <code>responseToken</code>，accept 后先发起 <code>cancelForSpeakerGate(token)</code>，<strong>确认旧响应已取消再放行持有帧</strong>：</p><pre><code class="java">interrupt.apply(candidate.token).whenComplete((ready, failure) -&gt; control(() -&gt; {
+    for (Frame frame : candidate.held) { queue(frame); }
+    candidate.held.clear();
+    tailRequired = true;
+}));</code></pre><p>顺序不能反：若先放行新音频再取消，旧响应继续播、新音频又进上下文，模型「边被打断边继续说」。取消确认带 500ms 超时兜底，超时按未确认处理，不阻塞音频流。</p><p><strong>非协调模式</strong>（级联 / 普通 realtime，无响应级确认）：本地停播前加一道能量闸：</p><pre><code class="java">// 仅真实主叫抢话（段能量高）才本地打断；残余回声低能量不打断
+if (headRms(candidate) &gt; 0.08) { interrupt.apply(candidate.token); }</code></pre><p>依据：AEC 之后仍可能残留低能量回声，VAD 偶尔将其判为语音；近场真实抢话的段头 RMS 显著高于残余回声。0.08 的能量闸防止 AI 被自己的回声打断（自伤）。</p><h3>5.4 上行 pacing 与静音补齐</h3><p>发送侧独立虚拟线程按 20ms 节拍 pacing，与推理线程、判决线程解耦。段结束后按厂商服务端点检测的静音需求补静音帧（时长取厂商 server silence 参数 + 100ms 余量），保证服务端 VAD 正常断句——提取与 HOLD 改变了音频的时间结构，断句所需的静音证据必须由门控显式补齐。</p><h2>6. 可靠性设计：fail-open 矩阵与单机制决策</h2><p>全部异常路径收敛到同一语义——<strong>防护失效 = 退回无防护的普通打断，通话本身照常</strong>：</p><table><thead><tr><th>异常场景</th><th>检测点</th><th>行为</th></tr></thead><tbody><tr><td>模型文件缺失 / 校验失败</td><td>构造期</td><td>本通直通</td></tr><tr><td>注册失败（ONNX 初始化异常）</td><td>initAsync</td><td>本通直通</td></tr><tr><td>推理队列积压（CPU 不足）</td><td>pending.offer 失败</td><td>立即直通</td></tr><tr><td>提取持续静音（注册污染）</td><td>能量背离看门狗</td><td>直通防哑</td></tr><tr><td>JNI 推理异常 / LinkageError</td><td>worker catch</td><td>本通直通</td></tr><tr><td>门控自身故障</td><td>状态机 fail</td><td>交还厂商原生打断</td></tr></tbody></table><p>一个刻意的决策：<strong>不做二次兜底</strong>。探索期的 CAM++ 声纹复核被整体移除，不保留「VoxLock 挂了换声纹顶上」的降级链。理由是故障模式的组合复杂度：两套机制 = 两套阈值语义 + 两套延迟特性 + 两倍故障面，线上行为不可预测；而防护类功能的可靠性目标是「不伤害」而非「永不失效」。单一机制 + 干净的 fail-open，行为空间小、可测试、可推理。</p><p>这与第 1 节的可靠性偏序一致：防护是增益项，增益消失时系统退化为基线，而不是引入新的故障态。</p><h2>7. 边界与开放问题</h2><ol><li><strong>合法换人</strong>：固定目标提取会把「接过电话的第二个人」当旁人抑制。这是注册条件化的固有代价，开放解法是自适应目标跟踪：持续检测近场新说话人主导 → 触发重注册切换目标。难点在区分「合法换人」与「旁人持续抢话」，需要时长、能量、语义多证据融合；</li><li><strong>注册窗口期</strong>：攒够 3s 主叫音频前防护未生效（直通）。该窗口通常落在开场寒暄阶段，但首句即旁人抢话的极端时序无法覆盖；</li><li><strong>极端声学</strong>：砖墙带通、强混响超出电话链路典型特性时跨语言泛化退化，由防哑看门狗兜底回直通——防护降级，可用性不降级。</li></ol><h2>8. 结语</h2><p>四条可迁移的技术结论：</p><ol><li><strong>判决与重建是两类问题</strong>。声纹验证输出标量判决，重叠语音下存在理论天花板（实测 ~87%）；TSE 输出信号重建，把「谁有资格打断」化简为「信号里还有谁」。短窗声纹的统计退化（0.5s 窗接受率 40%）决定了「短窗快速拒绝」工程上不成立，accept-only 是判决路线的极限形态；</li><li><strong>算子语义差异是 ONNX 落地的隐形雷区</strong>。PyTorch <code>ceil_mode=True</code> 的尾段除法与 ONNX AveragePool 不一致，足以让嵌入被时长相位主导。跨框架部署必须做数值交叉核验（本文 Python/JNI 余弦六位小数对齐），不能只验证「能跑通」；</li><li><strong>实时系统的缓冲都要有上限，且上限要按延迟预算推导</strong>。输出缓冲 standing lag 直接叠加进 e2e 延迟：1s 上限 = +1s 延迟。有界队列 + 丢旧保新 + fail-open，比无界缓冲 + 祈祷 CPU 够用可靠得多；</li><li><strong>插入点决定通用性</strong>。防护放在音频层最上游，下游模型无感知——模型无关不是逐厂商适配出来的，是信号链位置选出来的。</li></ol><p>实现案例 SmartCall 为 Apache-2.0 开源项目，本文代码节选与实测数据均可在源码与评测脚本中复核。</p><ul><li>开源仓库：<a href="https://link.segmentfault.com/?enc=XNf3lzVN2MdOApnQktJXwQ%3D%3D.4bfa%2FWkXR4gLAiuaNXXCmiXatiU7E94jiBfNibYqPni0mGk9L0A8Qy9BHeslsKrW" rel="nofollow" target="_blank">https://gitee.com/gdzWork/SmartCall</a></li><li>GitHub：<a href="https://link.segmentfault.com/?enc=YW%2BRMeehW7zz1siHsKC5VQ%3D%3D.2PW1AVwl1oookrEIMnXjbIwrUM%2F9ljoi7jqBiMK0X4oBMoqyGcojFEcO7LJXH02T" rel="nofollow" target="_blank">https://github.com/g-mr/SmartCall</a></li><li>官网与文档：<a href="https://link.segmentfault.com/?enc=0gTDteVF0LLsrIywZwKnsw%3D%3D.lto32lIqUU5YsHDZhR%2B0%2BwvxH3y7m0yWJuIKSoUdNjQ%3D" rel="nofollow" target="_blank">https://qidiangk.com</a></li></ul>]]></description></item><item>    <title><![CDATA[数据治理 10 大核心模块：标准、质量、目录、血缘一文讲清 数据集成与治理 ]]></title>    <link>https://segmentfault.com/a/1190000048451233</link>    <guid>https://segmentfault.com/a/1190000048451233</guid>    <pubDate>2026-12-08 18:05:46</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>很多企业一提数据治理，第一反应就是建数据标准、做数据质量、画数据血缘、整理数据目录。这些都没错，但如果只把数据治理理解成几张表、几套规范和一个目录平台，项目很容易变成“资料整理工程”：文件越来越多，规则越来越厚，业务使用数据的方式却没有明显变化。</p><p>数据治理真正要解决的问题是：企业有哪些数据资产？这些数据分别代表什么？哪些数据可信，哪些数据存在风险？数据从哪里来，经过了什么处理？谁负责维护，谁可以使用？数据发生变化后，哪些报表和应用会受到影响？</p><p>所以，数据治理不仅要建立标准，还要把治理要求落实到日常的数据同步、加工和运维中。本文将数据治理拆成 10 个核心模块，讲清楚每个模块解决什么问题，以及如何实现实际落地。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451236" alt="" title=""/></p><h2>一、数据治理的起点：先明确治理对象</h2><p>在进入 10 个模块之前，先要明确一个基本事实：数据治理不是 IT 部门的独角戏。客户、产品、供应商、员工、组织、订单、合同、库存、收入等数据，都对应着具体业务活动。业务部门知道数据怎么产生、怎么使用，IT 和数据团队负责技术实现、流程管理和持续维护。</p><p>如果治理一开始就只从技术出发，最后很容易变成“系统里有什么就管什么”，却没有回答业务真正关心的问题。</p><p>比较合理的做法，是先确定重点治理对象：哪些数据影响经营决策；哪些数据被多个系统重复使用；哪些数据经常出现口径争议；哪些数据质量问题已经影响业务；哪些数据涉及合规、安全和审计要求。</p><p>治理不一定要一开始覆盖所有数据。先从客户、产品、订单、财务等关键对象切入，通常更容易看到成果。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451237" alt="" title="" loading="lazy"/></p><h2>二、模块 1：数据标准，解决“大家说的不是一回事”</h2><p>数据标准是数据治理的基础。同一个字段，如果不同系统使用不同名称、不同格式和不同定义，后续的集成、分析和应用都会出现问题。</p><p>数据标准通常包括：业务术语标准；数据元标准；字段命名规范；数据类型和长度；编码规则；指标定义和计算口径；数据分类分级标准。</p><p>比如，“客户”到底是签约客户、下单客户，还是所有建立过联系的客户？“销售额”是含税还是不含税？“产品状态”有哪些合法值？这些都需要形成明确的业务定义。</p><p>数据标准不是写完就结束，而是要进入数据集成和应用流程。FineDataLink在数据连接、同步、清洗和转换过程中，可以根据已确定的字段、编码和格式规则处理多系统数据，减少不同来源数据直接拼接造成的混乱。但平台不能替企业决定业务口径。标准需要业务部门共同确认，技术平台负责把标准落实到数据流程中。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451238" alt="" title="" loading="lazy"/></p><h2>三、模块 2：数据架构，解决“数据应该怎么组织”</h2><p>数据架构回答的是更基础的问题：企业的数据如何分层、如何流动、如何存储和如何服务应用。常见的数据架构会涉及：源系统层；数据集成层；数据存储层；数据仓库或数据集市；数据服务层；分析和应用层。</p><p>如果没有整体架构，数据治理很容易变成局部修补：销售部门建一套客户表，财务部门再建一套客户表，分析团队又复制一套客户表，最后同一个客户出现多个版本。</p><p>FineDataLink可以承担数据连接、同步、加工和任务调度等环节，帮助企业把分散在 ERP、CRM、MES、WMS、财务系统、数据库和文件中的数据，按统一流程进入后续的数据存储和应用体系。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451239" alt="" title="" loading="lazy"/></p><p>数据架构的目标不是把所有数据集中到一个地方，而是明确每类数据在哪里产生、在哪里加工、在哪里维护，以及哪些系统可以消费。</p><h2>四、模块 3：主数据管理，解决“核心对象没有统一身份”</h2><p>客户、产品、供应商、组织和员工等数据，通常会被多个系统同时使用。这些跨系统共享的核心业务对象，就是主数据治理的重点。</p><p>主数据问题很常见：同一个客户在不同系统中有多个编码；同一个产品存在多个名称；供应商名称和统一社会信用代码不一致；组织架构调整后，历史数据无法对应；新增主数据没有经过审核就进入业务系统。</p><p>如果主数据不统一，后面的销售分析、库存分析和财务核算都会受到影响。主数据治理一般需要明确：谁负责创建和维护；哪个系统是权威来源；哪些字段必须填写；编码如何生成；变更如何审核和同步；历史数据如何映射。</p><p>FineDataLink可以在主数据同步过程中承担数据抽取、转换、映射和校验工作，把主数据变化传递到需要使用的系统中。但主数据的业务归属和最终责任，仍然需要由企业建立清晰的管理机制。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451240" alt="" title="" loading="lazy"/></p><h2>五、模块 4：元数据管理，解决“字段到底是什么意思”</h2><p>元数据可以理解为描述数据的数据。它不仅包括表名、字段名、数据类型等技术信息，也包括业务定义、负责人、更新频率、敏感等级、取值范围和使用说明。</p><p>例如，一个字段名叫 <code>amount</code>，仅看名字很难知道它代表订单金额、含税金额、回款金额还是退款金额。</p><p>元数据管理需要记录：数据资产名称；业务含义；技术属性；数据来源；更新频率；责任部门和责任人；关联指标和报表；安全等级和使用限制。</p><p>没有元数据，数据就像一间没有标签的仓库。数据越多，找到正确数据的成本越高。在数据集成流程中，FineDataLink产生和处理的数据任务、字段映射、转换规则和同步关系，都可以成为数据资产说明的重要组成部分。治理团队需要进一步把这些技术信息和业务定义结合起来，形成业务人员看得懂的资产说明。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451241" alt="" title="" loading="lazy"/></p><h2>六、模块 5：数据质量，解决“数据能不能信”</h2><p>数据质量是最容易被业务感知的治理模块。数据质量问题通常表现为：完整性不足：关键字段为空；准确性不足：数据与实际业务不一致；一致性不足：不同系统的结果对不上；及时性不足：数据更新延迟；唯一性不足：同一对象被重复记录；有效性不足：字段值不符合规则。</p><p>数据质量治理不能只在报表端修正结果，更应该尽量前移到数据产生和集成环节。FineDataLink 可以在数据同步和加工流程中增加字段校验、格式校验、编码校验、数据量校验和关联完整性校验，并对异常数据进行识别和处理。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451242" alt="" title="" loading="lazy"/></p><p>例如，订单同步时可以检查订单号是否为空、客户编码是否存在、金额是否为负数、订单状态是否属于合法范围、当天数据量是否出现异常波动。</p><p>但质量规则也不能一味追求“越严格越好”。不同数据的使用场景不同，企业需要明确质量阈值、异常等级、责任人和处置时限。<strong>数据质量不是把所有错误都消灭，而是让重要错误能够被及时发现、准确定位和有效处理。</strong></p><h2>七、模块 6：数据目录，解决“数据在哪里、谁在用”</h2><p>数据目录是数据资产的统一入口，帮助用户发现和理解企业有哪些可用数据。一个实用的数据目录，至少应该能回答：这个数据集叫什么；它描述什么业务；数据从哪里来；多久更新一次；谁负责维护；哪些字段可以使用；数据质量怎么样；可以申请访问。</p><p>数据目录不能只是把表名集中列出来。如果没有业务说明、质量状态和责任信息，用户仍然不知道该选哪张表。目录还应该支持搜索、分类、标签和使用申请，让数据从“存在”变成“可发现、可理解、可使用”。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451243" alt="" title="" loading="lazy"/></p><p>当FineDataLink连接和加工了大量数据源后，集成任务、数据表、字段映射和更新频率也会变成目录建设的重要基础信息。只有把数据接入过程和资产目录联系起来，用户才能知道一个数据集背后的来源和处理过程。</p><h2>八、模块 7：数据血缘，解决“改了之后会影响什么”</h2><p>数据血缘描述的是数据之间的来源和流转关系。它通常需要追踪：字段来自哪个源表；源表经过了哪些转换；<br/>数据进入了哪些中间表；哪些指标使用了这些字段；哪些报表和应用依赖这些指标。</p><p>比如，财务人员发现利润指标异常，想知道这个指标使用了哪些成本字段；数据开发人员准备修改某个字段，也需要提前知道哪些任务、报表和应用会受到影响。</p><p>没有血缘关系，数据修改就像在黑暗中拆墙，可能会牵一发而动全身。FineDataLink中的数据源、同步任务、转换步骤、目标表和调度关系，可以为数据链路追踪提供基础。对于企业来说，关键是把这些技术链路进一步连接到指标、报表和业务应用，形成从源头到消费端的完整影响分析。血缘的价值不只是“画一张图”，而是支持影响评估、问题排查、变更管理和审计追溯。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451244" alt="" title="" loading="lazy"/></p><h2>九、模块 8：数据安全与权限，解决“谁能看、能看多少”</h2><p>数据治理不能只关注数据好不好，还要关注数据是否被正确使用。不同数据的敏感程度不同：客户联系方式；员工个人信息；合同和价格；财务数据；供应商报价；研发和生产工艺。</p><p>安全治理通常包括数据分类分级、访问控制、脱敏、权限审批、操作审计和异常行为监控。权限设计也不能只按系统账号管理，还要结合组织、岗位、业务范围和数据责任。例如，区域经理只能看到本区域客户数据，财务人员可以查看财务指标，但不一定能查看全部研发资料。</p><p>数据安全应该尽量贯穿数据采集、同步、存储、加工和应用的全过程。FineDataLink 在数据集成过程中需要遵循源系统和目标系统的权限规则，敏感数据的传输、落地和使用也应纳入企业整体安全管理，而不是只关注任务能否成功执行。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451245" alt="" title="" loading="lazy"/></p><h2>十、模块 9：数据生命周期，解决“数据留多久、如何处理”</h2><p>数据不是越多越好。数据长期保留会增加存储成本、管理成本和安全风险；保存时间过短，又可能影响审计、追溯和业务分析。</p><p>数据生命周期管理通常包括：数据创建；数据使用；数据共享；数据归档；数据保留；数据删除或销毁。不同数据的生命周期可能不同。交易数据、日志数据、客户数据和临时加工数据，不能用同一套规则管理。</p><p>在数据集成层面，FineDataLink可以根据业务需要设计全量、增量、历史归档和数据清理流程，减少无效数据长期堆积。但生命周期策略仍然需要结合业务、法规、安全和审计要求制定。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451246" alt="" title="" loading="lazy"/></p><h2>十一、模块 10：治理运营与监控，解决“治理能不能持续”</h2><p>数据治理最常见的失败原因，是项目结束之后没人继续维护。标准发布了，但新系统没有遵循；数据质量规则建了，但异常没有人处理；目录上线了，但内容长期不更新；血缘画出来了，但字段变化后没有同步维护。</p><p>因此，数据治理必须建立运营机制：明确数据所有者和数据管家；设定质量指标和考核规则；建立问题发现、分派、整改和复核流程；记录标准变更和数据变更；定期检查目录、血缘和元数据是否更新；统计数据资产使用情况和治理效果。</p><p>FineDataLink可以帮助团队监控集成任务、同步状态、运行耗时、数据量变化和异常情况，为治理运营提供日常运行数据。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451247" alt="" title="" loading="lazy"/></p><p>但监控不能只看任务成功或失败。任务成功执行，不代表数据一定正确；还需要检查数据量、关键字段、业务规则和上下游影响。</p><h2>十二、10 大模块不是并列清单，而是一条治理链路</h2><p>把这 10 个模块放在一起，可以形成一条比较完整的数据治理链路：<strong>数据标准</strong>定义数据应该如何表达；<br/><strong>数据架构</strong>设计数据如何组织和流动；<strong>主数据管理</strong>统一核心业务对象；<strong>元数据管理</strong>描述数据的含义和属性；<strong>数据质量</strong>判断数据是否可信；<strong>数据目录</strong>帮助用户找到和理解数据；</p><p><strong>数据血缘</strong>追踪数据来源和影响关系；<strong>数据安全</strong>控制数据访问和使用范围；<strong>数据生命周期</strong>管理数据从产生到退出的过程；<strong>治理运营与监控</strong>让规则能够长期执行。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451248" alt="" title="" loading="lazy"/></p><p>FineDataLink主要连接了这条链路中的数据接入、同步、加工、校验和运行监控环节。它不能替代企业完成全部治理工作，但可以把很多治理要求落实到每天运行的数据流程里。</p><h2>十三、数据治理应该从问题出发，而不是从模块出发</h2><p>企业做数据治理时，不建议一开始就追求 10 个模块全部上线。更实际的方式，是从业务问题切入：财务和销售收入对不上，先治理客户、订单和收入口径；库存数据经常不准，先治理产品、仓库和库存流水；管理层找不到可信报表，先建设目录、指标和责任机制；系统改字段经常引发报表故障，先补齐元数据和血缘；敏感数据访问混乱，先完成分类分级和权限控制。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451249" alt="" title="" loading="lazy"/></p><p>问题明确之后，再确定需要哪些模块共同解决。这样做可以让治理成果更容易被业务感知，也能避免一开始就建立大量没人使用的制度和文档。</p><h2>结语：治理的终点不是把数据管起来，而是让数据用得起来</h2><p>数据标准让大家说同一种语言，数据质量让结果更可信，数据目录让资产更容易被发现，数据血缘让变化可追溯。但仅仅完成这些，还不代表数据治理成功。</p><p>真正的数据治理，应该让业务人员更容易找到数据，让开发人员更容易理解和维护数据，让管理者更有信心使用数据，让企业在系统变化和业务增长之后，仍然能够保持数据的一致性和可控性。</p><p>FineDataLink可以在数据连接、同步、清洗、转换、校验和任务监控等环节，把治理规则落到数据流转过程中，帮助企业减少重复开发和人工搬运，也为目录、质量和血缘等管理工作提供真实的数据链路基础。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451250" alt="" title="" loading="lazy"/></p><p><strong>数据治理不是把数据锁进制度里，而是让数据在有标准、有质量、有责任、有追溯的前提下真正流动起来。</strong> 这才是数据治理最核心的价值。</p>]]></description></item><item>    <title><![CDATA[Python 批量文字转语音（TTS）并自动生成 SRT 字幕实战（附分段合并与 FFmpeg 压制]]></title>    <link>https://segmentfault.com/a/1190000048451270</link>    <guid>https://segmentfault.com/a/1190000048451270</guid>    <pubDate>2026-12-08 18:05:14</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在做自动化短视频生成（MoviePy / Remotion / FFmpeg）、有声读物批量制作或 AI Agent 语音播报时，最常见的一个工程需求是：<strong>把一段中文文稿自动转成自然流畅的 MP3 音频，同时拿到时间轴精准对齐的 <code>.srt</code> 字幕文件</strong>。</p><p>很多同学最初的做法是：先生成音频，再调用 Whisper 或剪映做二次语音识别（ASR）生成字幕。但实际跑起来会遇到两个明显痛点：</p><ol><li><strong>专有名词/英文缩写/数字容易识别错字</strong>，批量生产时根本没法人工逐条校对；</li><li><strong>流程割裂</strong>，多了一层 ASR 推理耗时和算力开销。</li></ol><p>本文分享一套基于 Python + 标准 HTTP REST API 的轻量级工程方案，完整覆盖：<strong>音色筛选、带停顿控制的配音合成、同源 SRT 字幕下载、长文本自动切片与字幕时间轴重算合并，以及 FFmpeg 一键压制视频</strong>。</p><hr/><h2>一、常见 Python 中文 TTS 技术方案对比</h2><p>在写代码之前，先根据项目规模选择适合的语音合成方案：</p><table><thead><tr><th align="left">方案类型</th><th align="left">代表工具/方式</th><th align="left">优点</th><th align="left">局限性</th></tr></thead><tbody><tr><td align="left">本地开源模型</td><td align="left">CosyVoice / ChatTTS / Fish-Speech</td><td align="left">数据完全本地化、可二次微调</td><td align="left">需要独立 GPU 显存，并发部署与环境维护成本高</td></tr><tr><td align="left">传统云厂商 SDK</td><td align="left">阿里云 / 腾讯云 / 火山引擎等</td><td align="left">稳定性高、企业级 SLA</td><td align="left">鉴权签名繁琐、通常按资源包或较高门槛预付费</td></tr><tr><td align="left">轻量 REST API</td><td align="left">标准 Bearer Token HTTP 接口</td><td align="left">无需装重型 SDK、<code>requests</code> 即可调用、部分支持直接吐出 SRT</td><td align="left">依赖外网访问，需注意超时与重试</td></tr></tbody></table><p>如果你的业务是<strong>中小规模自动化脚本、个人自媒体流水线或 AI Agent 插件</strong>，不想折腾 GPU 环境和复杂的云厂商签名 SDK，直接调标准 REST API 是开发效率最高的路径。</p><p>下文代码以支持「同步输出 MP3 音频 + 精准 SRT 字幕」的开放接口为例进行演示（这里使用 <a href="https://link.segmentfault.com/?enc=jcZc5r6TXBDaITYu2ToCSA%3D%3D.KK6R5omw39ZBgpqD3UJt5KcyPDauKzA2nswvwumtirE%3D" rel="nofollow" target="_blank">快捷配音助手</a> 的 <code>/v1/api/*</code> 接口，标准 <code>Bearer Token</code> 鉴权，个人中心可直接签发密钥且无月租门槛；如果你使用其他兼容 REST 接口的 TTS 服务，只需替换对应的字段名即可复用整套逻辑）。</p><hr/><h2>二、环境准备</h2><p>本教程仅依赖最基础的 <code>requests</code> 库（用于 HTTP 请求）以及可选的 <code>ffmpeg</code>（用于合并分段音频或压制视频）：</p><pre><code class="bash">pip install requests</code></pre><p>如需合并音频与合成视频，确认本地已安装 <code>ffmpeg</code>：</p><pre><code class="bash">ffmpeg -version</code></pre><hr/><h2>三、核心步骤实现</h2><h3>1. 查询音色列表，筛选支持 SRT 的音色</h3><p>在实际开发中，建议先通过 <code>voiceList</code> 接口查看可用音色的编码、情绪风格（<code>Style</code>）与渠道类型，避免把不支持字幕的渠道传入字幕下载接口。</p><p>不同音色渠道的停顿标签与字幕支持情况如下：</p><ul><li><strong>标准多语种（<code>Price: 1</code>）</strong>：停顿格式 <code>&lt;break time="1000ms" /&gt;</code>，暂不支持 SRT；</li><li><strong>精品超拟真（<code>Price: 2</code>）</strong>：停顿格式 <code>&lt;break time="1s"&gt;&lt;/break&gt;</code>，<strong>支持精准 SRT 字幕</strong>；</li><li><strong>自然演绎（<code>Price: 3</code>）</strong>：停顿格式 <code>&lt;#1#&gt;</code>，<strong>支持句级 SRT 字幕</strong>。</li></ul><p>查询示例：</p><pre><code class="python">import os
+import requests
+
+BASE_URL = "https://ttsweb.dykyzdh.cn"
+API_KEY = os.getenv("TTS_API_KEY", "sk-替换为你的密钥")
+
+HEADERS = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json",
+}
+
+def list_srt_supported_voices(limit: int = 10):
+    resp = requests.get(f"{BASE_URL}/v1/api/voiceList", headers=HEADERS, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    # 按返回结构遍历，过滤 Price 为 2 或 3 的支持字幕音色
+    voices = data.get("data", data)
+    count = 0
+    if isinstance(voices, dict):
+        for voice_id, info in voices.items():
+            if isinstance(info, dict) and info.get("Price") in (2, 3):
+                print(f"voiceType={voice_id} | price={info.get('Price')} | styles={info.get('Style')}")
+                count += 1
+                if count &gt;= limit:
+                    break
+
+if __name__ == "__main__":
+    list_srt_supported_voices()</code></pre><hr/><h3>2. 封装 TTS 客户端：合成 MP3 并下载同源 SRT</h3><p>为了便于集成到自动化脚本中，我们将「提交合成 → 下载 MP3 → 凭 <code>taskId</code> 拉取 SRT」封装成一个带基础异常处理的客户端类：</p><pre><code class="python">import time
+from pathlib import Path
+import requests
+
+
+class TTSClient:
+    def __init__(self, api_key: str, base_url: str = "https://ttsweb.dykyzdh.cn"):
+        self.base_url = base_url.rstrip("/")
+        self.auth_header = {"Authorization": f"Bearer {api_key}"}
+
+    def synthesize(
+        self,
+        text: str,
+        voice_type: str = "BV705_streaming",
+        speed: float = 1.05,
+        volume: float = 1.0,
+        pitch: float = 1.0,
+        style: str = "chat",
+        out_dir: str = "./output",
+        prefix: str = "demo",
+        need_srt: bool = True,
+        max_retries: int = 2,
+    ) -&gt; dict:
+        """合成单段文本，返回本地 mp3 路径与 srt 路径"""
+        out_path = Path(out_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+
+        payload = {
+            "input": text,
+            "voiceType": voice_type,
+            "volume": volume,
+            "speed": speed,
+            "pitch": pitch,
+            "style": style,
+        }
+
+        last_err = None
+        for attempt in range(max_retries + 1):
+            try:
+                res = requests.post(
+                    f"{self.base_url}/v1/api/makeTTS",
+                    json=payload,
+                    headers={**self.auth_header, "Content-Type": "application/json"},
+                    timeout=90,
+                ).json()
+                if res.get("code") == 200:
+                    break
+                last_err = res.get("message", "unknown error")
+            except Exception as exc:
+                last_err = str(exc)
+            time.sleep(2 * (attempt + 1))
+        else:
+            raise RuntimeError(f"TTS 合成失败: {last_err}")
+
+        audio_url = res["data"]
+        task_id = res["taskId"]
+
+        # 1. 下载 MP3 音频
+        mp3_file = out_path / f"{prefix}.mp3"
+        self._download_file(audio_url, mp3_file)
+
+        # 2. 凭 taskId 下载同源 SRT 字幕
+        srt_file = None
+        if need_srt:
+            srt_res = requests.get(
+                f"{self.base_url}/v1/api/downloadSrt",
+                headers=self.auth_header,
+                params={"taskId": task_id, "voiceType": voice_type},
+                timeout=30,
+            ).json()
+            if srt_res.get("code") == 200 and srt_res.get("data"):
+                srt_file = out_path / f"{prefix}.srt"
+                self._download_file(srt_res["data"], srt_file)
+
+        return {
+            "task_id": task_id,
+            "mp3": str(mp3_file),
+            "srt": str(srt_file) if srt_file else None,
+        }
+
+    @staticmethod
+    def _download_file(url: str, dest: Path):
+        with requests.get(url, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(chunk_size=8192):
+                    if chunk:
+                        f.write(chunk)</code></pre><p>单段调用示例（在重点停顿处插入 <code>0.8s</code> 换气停顿）：</p><pre><code class="python">client = TTSClient(api_key="sk-替换为你的密钥")
+result = client.synthesize(
+    text='大家好，&lt;break time="0.8s"&gt;&lt;/break&gt;今天我们用 Python 搭建一条自动配音加字幕的流水线。',
+    voice_type="BV705_streaming",
+    speed=1.1,
+    style="chat",
+    prefix="part_01",
+)
+print(result)</code></pre><hr/><h2>四、进阶工程实践：长文本切片 + SRT 时间轴自动拼接</h2><p>在真实生产场景中，一篇解说稿往往有 1500～3000 字。如果把整篇文章一次丢给接口，容易出现响应耗时长或某一句停顿不自然的问题。</p><p>更稳妥的做法是：</p><ol><li><strong>按句号/问号/感叹号切分成每段 200～300 字</strong>；</li><li>逐段合成 MP3 和 SRT；</li><li>用 <code>ffprobe</code> 读取每段 MP3 的精确时长（毫秒）；</li><li><strong>自动累加时间偏移量，合并成一个完整的 <code>final.srt</code></strong>，并用 <code>ffmpeg</code> 无损拼接成 <code>final.mp3</code>。</li></ol><p>完整拼接工具代码如下：</p><pre><code class="python">import re
+import subprocess
+from pathlib import Path
+
+
+def split_text_by_sentence(text: str, max_len: int = 260) -&gt; list[str]:
+    """按中文句末标点安全切分长文本，避免截断完整句子"""
+    sentences = re.split(r"(?&lt;=[。！？!?；;\n])", text.strip())
+    chunks, buf = [], ""
+    for s in sentences:
+        s = s.strip()
+        if not s:
+            continue
+        if len(buf) + len(s) &lt;= max_len:
+            buf += s
+        else:
+            if buf:
+                chunks.append(buf)
+            buf = s
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def get_audio_duration_ms(mp3_path: str) -&gt; int:
+    """使用 ffprobe 获取音频精确时长（毫秒）"""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        mp3_path,
+    ]
+    out = subprocess.check_output(cmd, text=True).strip()
+    return int(round(float(out) * 1000))
+
+
+def _to_ms(ts: str) -&gt; int:
+    h, m, rest = ts.split(":")
+    s, ms = rest.split(",")
+    return ((int(h) * 60 + int(m)) * 60 + int(s)) * 1000 + int(ms)
+
+
+def _fmt_ms(ms: int) -&gt; str:
+    h = ms // 3_600_000
+    ms %= 3_600_000
+    m = ms // 60_000
+    ms %= 60_000
+    s = ms // 1000
+    ms %= 1000
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def merge_srt_files(pairs: list[tuple[str, str]], output_srt: str):
+    """
+    pairs: [(mp3_path, srt_path), ...]
+    按每段音频真实时长自动顺延下一段 SRT 的时间轴
+    """
+    time_re = re.compile(r"(\d{2}:\d{2}:\d{2},\d{3})\s*--&gt;\s*(\d{2}:\d{2}:\d{2},\d{3})")
+    merged_blocks = []
+    idx = 1
+    offset_ms = 0
+
+    for mp3_path, srt_path in pairs:
+        if srt_path and Path(srt_path).exists():
+            raw = Path(srt_path).read_text(encoding="utf-8-sig").strip()
+            for block in re.split(r"\r?\n\r?\n", raw):
+                lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                if len(lines) &lt; 2:
+                    continue
+                m = time_re.match(lines[1])
+                if not m:
+                    continue
+                start = _fmt_ms(_to_ms(m.group(1)) + offset_ms)
+                end = _fmt_ms(_to_ms(m.group(2)) + offset_ms)
+                body = "\n".join(lines[2:])
+                merged_blocks.append(f"{idx}\n{start} --&gt; {end}\n{body}")
+                idx += 1
+        offset_ms += get_audio_duration_ms(mp3_path)
+
+    Path(output_srt).write_text("\n\n".join(merged_blocks) + "\n", encoding="utf-8")
+
+
+def concat_mp3_files(mp3_list: list[str], output_mp3: str):
+    """使用 ffmpeg concat 协议无损拼接多段 MP3"""
+    list_file = Path(output_mp3).with_suffix(".txt")
+    lines = [f"file '{Path(p).resolve()}'" for p in mp3_list]
+    list_file.write_text("\n".join(lines), encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", output_mp3],
+        check=True,
+    )
+    list_file.unlink(missing_ok=True)</code></pre><p>拿到最终的 <code>final.mp3</code> 和 <code>final.srt</code> 后，既可以直接拖入剪映专业版 / PR 轨道，也可以继续用 <code>ffmpeg</code> 一行命令硬压进视频画面：</p><pre><code class="bash">ffmpeg -y -i bg.mp4 -i final.mp3 \
+  -vf "subtitles=final.srt:force_style='FontName=PingFang SC,FontSize=20,Outline=1'" \
+  -map 0:v:0 -map 1:a:0 -shortest output_with_sub.mp4</code></pre><hr/><h2>五、实战中容易踩的 4 个坑</h2><ol><li><strong>停顿标签写错导致被直接读出来</strong>：不同渠道的 SSML 停顿写法不通用（例如精品超拟真是 <code>&lt;break time="1s"&gt;&lt;/break&gt;</code>，自然演绎是 <code>&lt;#1#&gt;</code>）。建议在代码里按音色渠道做映射，不要硬编码同一种标签。</li><li><strong>竖屏视频单行字幕过长</strong>：写文稿时尽量用逗号和句号控制单句在 12～18 个字以内，这样直出的 SRT 字幕无需二次断行就能适配 9:16 竖屏。</li><li><strong>长文本请求超时</strong>：单次提交字数较多时合成耗时可能达到 20～60 秒，<code>requests.post</code> 的 <code>timeout</code> 建议设为 <code>90</code> 秒并加上指数退避重试。</li><li><strong>音频/字幕直链及时落盘</strong>：大部分云端 TTS 接口返回的音频和字幕下载链接都有有效期（例如 7 天），脚本拿到链接后应第一时间下载到本地或同步转存至自己的对象存储（OSS/COS）。</li></ol><hr/><h2>六、参考资料</h2><ul><li>本文示例代码使用的接口参数规范与更多语言（cURL / Python）示例，可参考：<a href="https://link.segmentfault.com/?enc=pC3OceY05Lfzs%2FpTGZFwaQ%3D%3D.KUtNy9Wa%2B4AlUl3DzwexnXm59i7XJoZPvv391TJ2bSqc2dDB9RJDybMduh4O%2Frvje1g2585HWF4plX8I04FXMQ%3D%3D" rel="nofollow" target="_blank">中文 TTS 配音与声音克隆开放 API 实战文档</a></li><li>关于导出的 SRT 字幕在剪映 / PR 中的排版与导入流程，可参考：<a href="https://link.segmentfault.com/?enc=ezSIEM7MR5g2qHOSVB1zQg%3D%3D.0Irt9X5IsYjlVk5V5N%2FSrKv4qHqkAv8dHLKzT9yvc5yHaKULeVlKjy%2BdO%2FcabAn7Ktrw0NMN9rR6V%2BNtj0hgzw%3D%3D" rel="nofollow" target="_blank">AI 配音自动生成 SRT 字幕并导入剪映全流程</a></li></ul>]]></description></item><item>    <title><![CDATA[不换编辑器，用自己的模型：我做了个工具，让 Devin / Cursor 都走自己的 API xia]]></title>    <link>https://segmentfault.com/a/1190000048451300</link>    <guid>https://segmentfault.com/a/1190000048451300</guid>    <pubDate>2026-12-08 18:04:39</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>最近一年，我越来越依赖 AI 编程工具：写代码、改 Bug、梳理需求，Devin、Cursor 这类工具确实接走了不少重复工作。但用久了，一个问题也越来越明显：我想用的模型，不一定是编辑器默认提供的模型。</p><p>有时候，我更信任自己选好的模型；有时候，我希望把成本、速度和效果控制在自己手里；还有时候，团队已经有了统一的 API 渠道，却没办法方便地接到日常用的编辑器里。于是我开始想，能不能不换编辑器，只换模型？能不能让不同的工具，都走我自己的 API？这就是我做 Coday 的原因。</p><h2>Coday 是什么</h2><p>Coday 是一个运行在 Windows 本地的代理工具。它在你的电脑和 AI 编程工具之间，加了一层由你控制的模型接入层。</p><p>填好自己的 API 密钥和模型配置后，Devin、Cursor、Windsurf、Kiro、VS Code 发出的请求，会先经过本地代理，再转发到你指定的模型服务。你不用为了换模型而换编辑器，也不用在每个编辑器里反复改 base_url。一次配置，多个工具都能用同一套模型设置。</p><p>对我来说，这个设计的意义在于把选择权拿回来：编辑器负责顺手的开发体验，模型由我自己决定。想换模型时，改的是代理里的配置，而不是我的工作习惯。</p><h2>三步试一试</h2><p>第一步，前往项目页面查看说明：<a href="https://link.segmentfault.com/?enc=5aVsM2vm8jHZswSee6xJFg%3D%3D.upQ46WxpZdlAthVSQ2zdh5COVsi6cL2WRNma%2BkE04AyUACd9FtqND90KhfQI%2F5UL" rel="nofollow" target="_blank">https://github.com/HyperClockUp/Coday</a></p><p>第二步，在 Windows 上安装并启动 Coday，填入你自己的 API 密钥和模型信息。密钥只在你自己的电脑上使用，请不要发给别人，也不要写进公开的代码仓库。</p><p>第三步，在常用编辑器里完成一次连接设置，然后正常使用 Devin、Cursor、Windsurf、Kiro 或 VS Code。之后，这些工具的模型请求就会通过本地代理走你配置好的 API。</p><p>如果你平时同时用两三个编辑器，这个流程的价值会更明显：不用在每个工具里重复摸索模型设置，也不用因为换工具而重新适应另一套模型。</p><h2>适合谁，需要注意什么</h2><p>如果你已经有了自己的 API 渠道，希望在熟悉的编辑器里继续用它，Coday 值得试一试。如果你希望统一管理多个编辑器的模型配置，或者在不同模型之间快速切换，也可以把它当作本地的模型接入层。</p><p>需要注意两点：第一，Coday 目前仅支持 Windows；第二，Coday 是专有软件，请以项目页面公布的授权和使用说明为准。</p><p>我做这个工具的出发点很简单：好用的编辑器值得留下来，合适的模型也值得自己选。把两者分开，反而让日常开发更自由。如果你也想让 Devin、Cursor 走自己的 API，不妨去项目页面看一看。最近一年，我越来越依赖 AI 编程工具：写代码、改 Bug、梳理需求，Devin、Cursor 这类工具确实接走了不少重复工作。但用久了，一个问题也越来越明显：我想用的模型，不一定是编辑器默认提供的模型。</p><p>有时候，我更信任自己选好的模型；有时候，我希望把成本、速度和效果控制在自己手里；还有时候，团队已经有了统一的 API 渠道，却没办法方便地接到日常用的编辑器里。于是我开始想，能不能不换编辑器，只换模型？能不能让不同的工具，都走我自己的 API？这就是我做 Coday 的原因。</p><h2>Coday 是什么</h2><p>Coday 是一个运行在 Windows 本地的代理工具。它在你的电脑和 AI 编程工具之间，加了一层由你控制的模型接入层。</p><p>填好自己的 API 密钥和模型配置后，Devin、Cursor、Windsurf、Kiro、VS Code 发出的请求，会先经过本地代理，再转发到你指定的模型服务。你不用为了换模型而换编辑器，也不用在每个编辑器里反复改 base_url。一次配置，多个工具都能用同一套模型设置。</p><p>对我来说，这个设计的意义在于把选择权拿回来：编辑器负责顺手的开发体验，模型由我自己决定。想换模型时，改的是代理里的配置，而不是我的工作习惯。</p><h2>三步试一试</h2><p>第一步，前往项目页面查看说明：<a href="https://link.segmentfault.com/?enc=4aXejDj1w9L8yClvmalpqQ%3D%3D.7kPjNw3eXnZvTaowXQ7PB8scKfbrauv59Hf0vWzoYc191wh0av1VzdVZ28hC8lgb" rel="nofollow" target="_blank">https://github.com/HyperClockUp/Coday</a></p><p>第二步，在 Windows 上安装并启动 Coday，填入你自己的 API 密钥和模型信息。密钥只在你自己的电脑上使用，请不要发给别人，也不要写进公开的代码仓库。</p><p>第三步，在常用编辑器里完成一次连接设置，然后正常使用 Devin、Cursor、Windsurf、Kiro 或 VS Code。之后，这些工具的模型请求就会通过本地代理走你配置好的 API。</p><p>如果你平时同时用两三个编辑器，这个流程的价值会更明显：不用在每个工具里重复摸索模型设置，也不用因为换工具而重新适应另一套模型。</p><h2>适合谁，需要注意什么</h2><p>如果你已经有了自己的 API 渠道，希望在熟悉的编辑器里继续用它，Coday 值得试一试。如果你希望统一管理多个编辑器的模型配置，或者在不同模型之间快速切换，也可以把它当作本地的模型接入层。</p><p>需要注意两点：第一，Coday 目前仅支持 Windows；第二，Coday 是专有软件，请以项目页面公布的授权和使用说明为准。</p><p>我做这个工具的出发点很简单：好用的编辑器值得留下来，合适的模型也值得自己选。把两者分开，反而让日常开发更自由。如果你也想让 Devin、Cursor 走自己的 API，不妨去项目页面看一看。</p>]]></description></item><item>    <title><![CDATA[AI 参数化建模 | 视频即一切？我们把镜头转到了画面之外 hightopo ]]></title>    <link>https://segmentfault.com/a/1190000048451321</link>    <guid>https://segmentfault.com/a/1190000048451321</guid>    <pubDate>2026-12-08 18:03:38</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>寒武纪时代，地球生命第一次演化出完整视觉功能，开启了感知世界的智能进化。恰好当下 AI 的迭代逻辑正在走相似的路径：大语言模型构建的纯数字世界，只有符号与文字逻辑，无法理解真实三维空间、曲面结构、物理力学与生命形态。Physical AI 向着真实物理空间迈进，更远的未来，则是 Bio‑AI 去读懂细胞、基因与生命生长的生物世界。</p><p><img width="723" height="742" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkDX" alt="图扑 Studio AI 助手：参数化建模与交互 3D 图标" title="图扑 Studio AI 助手：参数化建模与交互 3D 图标"/></p><p>今天，我们从一段贝壳视频出发，顺着这条 AI 演进脉络做了一次落地实验：依托 AI 和图扑 SDK 能力，仅凭视频像素信息，将静态贝壳画面转化为交互式数字资产，实现了原片无法提供的交互体验：转动这枚螺，看到不同参数下每一刻的模样。</p><p><img width="723" height="391" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkDZ" alt="贝壳参数化交互演示" title="贝壳参数化交互演示" loading="lazy"/></p><h2>故事从一次暂停开始</h2><p>我们刷视频看到了塔形螺渐渐摊平，卷出了鹦鹉螺的模样。按下暂停后，我们想换个角度，看看背过去的壳面，但播放器只给了一帧画面。</p><p>于是，我们决定自己做一枚可以转动的贝壳，从不同角度观察它的形态。</p><h2>绕过壳背，壳口就出现了</h2><p><em>第一次操作 · 保持形态参数，改变观察方向</em></p><p><img width="723" height="410" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD1" alt="贝壳参数化建模界面与形态预设" title="贝壳参数化建模界面与形态预设" loading="lazy"/></p><p>当晚，我们将 5 张截图和图扑 SDK 的使用方法提供给 AI，共同完成了网页版的开发。首先，让相机环绕贝壳一周。手指拖动画布，宽阔的壳背逐渐转开，薄薄的壳唇后露出一片灰白色的内壁。</p><p><img width="723" height="324" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD2" alt="从壳背观察 / 转向壳口" title="从壳背观察 / 转向壳口" loading="lazy"/></p><p><em>从壳背观察　｜　转向壳口</em></p><p>转动时，留意外壳边缘的那道暗线。我们用图扑的 ShaderX 扩展 Phong 着色，在每个着色点比较壳面朝向与视线方向。视线越贴近壳面切线，颜色就越向深棕色靠拢。随着镜头移动，落在这条窄带内的壳面区域也随之变化。</p><p><img width="723" height="413" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD3" alt="ShaderX 外壳边缘着色" title="ShaderX 外壳边缘着色" loading="lazy"/></p><p>ShaderX   /   conch.exterior   /   FS.Final</p><pre><code class="glsl">float facing = abs(dot(normalize(vShellNormal), normalize(vShellEye)));
+float edge = 1.0 - smoothstep(0.016, 0.12, facing);
+return vec4(mix(Id.rgb, vec3(0.16, 0.13, 0.115), edge * 0.78), Id.a);</code></pre><h2>把滑条停在两个预设之间</h2><p><em>第二次操作 · 保持观察方向，只调每圈下降量 T</em></p><p>这次保持镜头不动，我们将 T 从 2.1 向左拖至 0.8 后松手。此时，螺塔已经变矮，最外一圈向外展开，中央仍保留着一点壳尖。继续拖至 0，各圈都处于同一平面，贝壳也随之形成平面螺旋。</p><p><img width="723" height="200" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD4" alt="塔形螺 T=2.1 / 停在半途 T=0.8 / 鹦鹉螺 T=0" title="塔形螺 T=2.1 / 停在半途 T=0.8 / 鹦鹉螺 T=0" loading="lazy"/></p><p><em>塔形螺 T=2.1　｜　停在半途 T=0.8　｜　鹦鹉螺 T=0</em></p><p>一个暂停画面的背面可以有好几种合理的画法。我们给 AI 加了一条约束：写出一套能生成这些壳形的规则。想象拿着一只椭圆形的圈，绕轴转动，边走边放大。沿途记下壳口的轮廓，把相邻轮廓上的点连成三角形，螺旋形的壳面就铺出来了。</p><table><thead><tr><th>参数</th><th>含义</th></tr></thead><tbody><tr><td>W</td><td>每转一圈，壳口放大多少</td></tr><tr><td>D</td><td>壳口与中心轴的距离</td></tr><tr><td>T</td><td>每转一圈，壳口下降多少</td></tr></tbody></table><p>在图扑 SDK 中，这套规则被注册为自定义 Mesh。拖动滑条改变数值后，网格生成器便计算出对应的曲面。上面三张图均保持 W=3、D=0，取景大小由案例自动适配。</p><h2>第二天，将这枚贝壳交到下一位使用者</h2><p><em>从 HTML 网页到可打开、检查和修改的二维图纸</em></p><p>第一版已经可以交互操作了。但如果有人想修改「复位视角」的文字，或者将最喜欢的壳形排到第一张卡片，该从哪里入手？我们将已有的三维场景设为图扑 Studio 的底视图，请编辑器中的 AI 助手根据参考画面生成二维图纸。</p><p><img width="723" height="391" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD5" alt="图扑 Studio AI 助手生成二维图纸" title="图扑 Studio AI 助手生成二维图纸" loading="lazy"/></p><p><em>一张参考图，几件可复用的资源</em></p><p>打开 AI 助手保存的图纸，可以单独选中按钮、预设卡和参数行。我们选中右上角的按钮，即可在属性栏中直接修改文本。三行参数共用同一个图标，打开该图标，还可以继续编辑其中的 Drawing 滑条。</p><p><img width="723" height="644" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD6" alt="AI 助手拆分滑块位置与实际数值绑定" title="AI 助手拆分滑块位置与实际数值绑定" loading="lazy"/></p><p>W 可以从 3 跨到 75 万多。AI 助手发现滑块位置和实际数值原来共用一个绑定，我们把它们拆开，让小数值区间也有足够的调节行程。</p><p><img width="723" height="76" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD7" alt="Drawing 滑条与参数绑定" title="Drawing 滑条与参数绑定" loading="lazy"/></p><h2>视频可以成为建模的第一份需求文档</h2><p><em>第三次操作 · 暂停时间线，检查模型与界面是否对得上</em></p><p>在图扑 Studio 编辑器中点「鹦鹉螺」，图纸把指令发给三维场景。壳面一边变形，场景一边把实际参数传回图纸。我们把演示停在半途，又向前拖了一小段：模型、参数、字幕和选中的卡片都跟到了那一刻。</p><p><img width="723" height="391" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD8" alt="模型、参数、字幕和预设卡片同步演示" title="模型、参数、字幕和预设卡片同步演示" loading="lazy"/></p><p>完成这一过程后，我们发现「视频即一切」最有意思的地方，是它能让人问出具体的问题。视频呈现了壳形的变化，也提供了可供核对的画面。没拍到的壳背来自建模规则，屏幕上的光泽则由着色器呈现。至于真实贝壳的厚度及其能承受的压力，仍需通过实物测量来确定。</p><p>如果再向 Physical AI 迈进一步，让机器拿起这枚贝壳，夹爪该施加多大的力？这这个答案得回到实物上找。一天之内，我们先将现阶段能够回答的部分，转化为可旋转观察、可调整形态，并能在图扑 Studio 编辑器中继续编辑的数字贝壳。</p><p>视频不只是用来观看的媒介，它承载着空间变化信息，是 AI 理解物理世界最天然的载体。形态重建只是起点，跨过物理仿真之后，更远的探索方向，是读懂生命本身的 Bio‑AI。</p><h2>写在最后</h2><p>整理这篇手记时，我们读到了一条来自数学界的消息。1859 年，黎曼提出了一个关乎素数分布的猜想。167 年后，数学家 Levent Alpöge 与  AI 合作，给出了一份约 1700 万行 Lean 代码的形式化证明。11 月 21 日，Lean 与 Mathlib 社区发表联合声明，确认这份证明通过了多套独立检查。机器已经核验了推理，而把其中的数学思想讲清楚，让人理解这条路为什么走得通，又是一件值得投入好奇心的事。「Lean 与 Mathlib 社区联合声明」</p><p>在图扑，我们的起点是一枚小得多的贝壳，和按下暂停时冒出的那个问题：“镜头转过去，会看到什么？”从视频里的一帧画面，到能转动、能改参数、还能交给别人继续编辑的数字资产，我们和 AI 一起，前后用了一天。</p><p>我们依然可以仰望星辰，追问素数的规律，也可以为一枚贝壳的背面多停留片刻。致敬 AI，也致敬那个看见眼前的一幕、还想再问一句的人。</p><p>—— 2026 年 11 月 22 日，图扑团队</p><p><img width="723" height="406" referrerpolicy="no-referrer" src="https://segmentfault.com/img/bVdrkD9" alt="视频号截图：图扑软件：HT Studio AI 助手教程" title="视频号截图：图扑软件：HT Studio AI 助手教程" loading="lazy"/></p>]]></description></item><item>    <title><![CDATA[钱包、情绪与泥土：2026年末，AI正在接管人类生活的“三个非典型战场” 咕噜签名加固_阿里腾讯火山]]></title>    <link>https://segmentfault.com/a/1190000048451354</link>    <guid>https://segmentfault.com/a/1190000048451354</guid>    <pubDate>2026-12-08 18:02:57</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在人们关于人工智能的常规想象里，技术变革的主战场往往被框定在代码库、写字楼、实验室或汽车方向盘上。然而，翻看2026年岁末的科技与财经新闻，你会发现AI的渗透早已越过“生产力工具”的传统边界，悄然打响了另外三场颇具生活气息的硬仗：</p><p>在金融领域，它正试图接管人们的“钱包”，替消费者比价、下单并自主刷卡；在文娱与社交领域，它长出了同步的“脸”和“嗓子”，甚至化作桌面上的毛绒潮玩与互动影游，填补现代人的情绪缝隙；而在远离都市的万亩农田与喀斯特山区，它正搭载无人机飞入低空、钻进玉米地，把“看天吃饭”的经验农业变成“看数据”的精准作业。</p><p>当大模型走出纯文本对话框，走进钱包、情绪与泥土这三大非典型战场，一幅更立体、更真实的AI时代图景正在徐徐展开。</p><p>一、当AI学会自己“掏钱”：智能体支付来了，银行为何依然谨慎？<br/>2026年，支付行业正在经历一场比当年二维码普及更具颠覆性的底层重构——从“人点屏幕付款”迈向“智能体代为决策并支付”（Agentic Commerce）。</p><p>今年4月，一笔颇具象征意义的机票交易在银联系统内完成验证：用户在航旅纵横的AI助手中说出出行计划，助手随即自动完成比价、下单，并调用交通银行信用卡完成付款，全程无需跳转App、也无需手动输入密码（央视网）。这笔交易清晰地勾勒出“智能体支付”与传统“自动代扣”的本质区别：水电煤或视频会员的自动扣费，金额与周期都是提前写死的；而智能体支付则是用户只交付一个目标（例如“帮我订本周性价比最高的酒店”），AI在用户设定的授权边界内，根据实时价格和外部环境自主判断“什么时候付、付给谁、付多少钱”（中国金融新闻网）。</p><p>围绕这块即将到来的万亿级新蛋糕，国内外支付巨头在2026年展开了密集的“基建卡位战”：</p><p>协议与标准先行：中国银联于4月发布《银联智能体支付开放协议框架》（APOP），重点解决智能体身份信任、意图信任与过程信任，目前已吸引首批19家境内外机构接入；11月，银联又进一步与Visa联手探索智能体协议标准的互操作性，并在新加坡金融科技节上联合推出支持“一次授权、自动拼团付款”的AI Agent Pay方案（腾讯新闻；中国经济新闻网）。<br/>全球卡组织与平台竞速：Visa推出可信智能体协议并与OpenAI达成战略合作；万事达卡上线面向机器与智能体的高速小额结算服务AP4M；蚂蚁国际发布开源移动智能体协议AMP，协同接入多家电子钱包；国内方面，支付宝“AI支付”矩阵与微信“AI专属卡”也已在高频消费场景中快速铺开，京东更在6月发布了将智能体支付权限划分为L0至L5六个等级的自主协议（中国金融新闻网；央视网）。<br/>然而，与技术巨头和卡组织的热火朝天相比，传统商业银行的步伐却显得格外审慎。央视网在12月初的深度报道中指出，虽然国内智能体支付统计口径已达3亿笔左右，但绝大多数仍停留在“人发指令、AI辅助、最后一步由人手机确认”的初级阶段，真正脱离人工逐笔确认的泛条件自主支付占比依然有限（央视网；中国金融新闻网）。</p><p>银行的踟蹰不无道理。一旦交易决策部分让渡给算法，传统建立在人类行为与强身份核验之上的风控模型、反欺诈体系乃至货币需求逻辑都将面临重塑。如果AI误解了用户意图买错了机票，或者在复杂比价中被恶意商户诱导消费，这笔账该算在用户、大模型厂商还是发卡银行头上？正如美联储理事沃勒在2026年Sibos大会上所提示的：当算法成为交易执行者，金融体系必须先划清授权边界与责任归属，才能让效率真正跑在风险前面（中国金融新闻网）。</p><p>二、从“问答工具”到“情绪搭子”：文娱、陪伴与互动叙事的破壁<br/>如果说智能体支付解决的是“帮人省事”，那么2026年下半年AI在文娱与社交赛道的爆发，则直指现代人最难被满足的另一类刚需——情绪价值与沉浸式陪伴。</p><p>最直观的变化，发生在交互形态的“拟人化”与“实体化”。11月6日，Meta首席执行官扎克伯格宣布个人AI助手Muse正式上线实时语音与虚拟形象视频聊天功能（IT之家）。依托同步生成“说什么”和“怎么说”的实时语音与虚拟形象模型，Muse能够在约870毫秒的低延迟内，以25帧/秒流式输出表情、口型与肢体动作高度同步的“面对面”视频通话体验，用户甚至可以在对话过程中随时打断。AI助手第一次在主流社交平台上拥有了鲜活的“脸”和“嗓子”。</p><p>而在国内，大厂则把AI陪伴进一步拉进了物理生活和互动娱乐的深水区：</p><p>长出触感的“AI潮玩”：在2026科大讯飞AI文娱论坛上，科大讯飞发布了毛绒形态的AI潮玩新品Gununu（IT之家）。它不再是简单把语音盒子塞进玩偶，而是整合了多模态情境感知、五层动态记忆与虚实共育成长系统——不仅能感知用户的语气、触摸甚至摇晃动作，还会随着长期相处形成独一无二的性格与交流节奏，试图将交互从冰冷的“问答”推向有温度的“共处”。当然，这条赛道也并非全是鲜花，今年夏天米哈游推出的AI音乐陪伴桌面软件《BSide: 林离》在上线Steam仅28天后便宣布停服转为离线版，也为行业敲响了警钟：单纯依赖“人设+对话”的纯虚拟陪伴，如何维持长期留存与商业闭环，依然是一道难题（百度百科）。<br/>重塑游戏与互动影视工业：相比于静态的文本聊天，大模型正在把“看剧”和“玩游戏”融为一体。11月底，腾讯光子工作室群推出一站式AI互动影游平台“造化工坊”，短短几天便上线661款覆盖悬疑、古风、科幻等题材的互动作品，允许用户像刷短视频一样滑动游玩，并在PC端通过开源的AI原生“天工引擎”用自然语言直接生成可游玩内容；几乎同期，网易也上线了“网易天马”App布局付费互动剧赛道（IT之家）。在底层资产制作上，AI 3D建模在2026年跨过了“生产可用”的拐点，原本需要2至5天才能完成的道具与原型建模，如今借助多视图扩散与网格重建工具已压缩至约30分钟，推动游戏研发迈入“代码+3D资产+音效”全链路AI协同的新阶段（CSDN）。<br/>从数字人直播、实时视频聊天到互动影游与AI潮玩，技术的演进正在让数字内容从“千人一面”的单向投喂，走向“因人而异”的实时共创。</p><p>三、飞入低空、扎进泥土：当世界模型与无人机改写“靠天吃饭”<br/>在都市白领讨论AI如何帮自己做PPT、写代码的同时，人工智能在2026年其实还完成了一场极其硬核的“下乡”——在广袤的农田、果园与大山深处，AI与低空经济的结合正展现出惊人的经济账。</p><p>在2026年世界互联网大会乌镇峰会上，一套来自浙江金华金东区的“低空+AI”农事巡田方案成为焦点（金华市人民政府）。一架流线型农用无人机每天可巡田数十万亩，沿途拍摄高清农田影像拼接成大底图，再由AI模型自动识别作物长势、精准定位虫情、缺水与缺苗区域，每年能为种粮大户省去三分之二的人工巡田成本。更巧妙的是它的商业模式：“对农户只收成本，盈利重点放在所采集农田数据的加工交易上”，目前这套方案已覆盖全国7省26个县区，服务超1.5万户农户，带动相关产业规模突破10亿元。</p><p>类似的技术落地正在全国各地的农业一线密集开花：</p><p>攻克种业“最后一公里”：在甘肃张掖与新疆伊犁的玉米制种基地，成都高新区企业瀚辰光翼研发的田间智能除杂系统SmartWeeder2040，依托AI视觉识别与厘米级RTK定位技术，在复杂的田间光影和天气下精准剔除杂株，将效率提升十倍以上，每亩直接节省200至300元人力成本，成功入选工信部与农业农村部联合公示的《农业领域机器人典型应用场景名单》（今日头条）。<br/>低空设备长出“空间大脑”：在GDPS 2026全球开发者先锋大会上，基于“低空世界模型”孵化的低空智能体“悠然智飞”正式发布，让无人机告别了过去只能“沿着预设死航线机械飞行”的局限，进化为能理解任务意图、在内部进行世界预演并自主应对突发异常的空间智能体（今日头条）。<br/>翻山越岭的“空中物流”：在粤桂协作的推动下，广西西林的沙糖桔林与隆安的千亩糖料蔗基地用上了“卫星遥感+低空无人机+地面管员”三位一体的全时全域监测，甚至开始孕育糖料蔗种植产业大模型；而在喀斯特地貌起伏的环江毛南族自治县，工业级运载无人机正在常态化吊运高山麻竹笋，配合冷链与电商，为深山里的农产品开辟出一条高效出山的“空中走廊”（腾讯新闻）。<br/>相比于互联网世界里动辄烧钱换流量的泡沫，泥土里的AI算盘打得无比扎实：少一分盲目施肥打药的浪费，多一成制种纯度，快半天把山货送进冷链——每一行算法，都在直接转化为实实在在的收成与利润。</p><p>结语：技术的真正成熟，是“看不见技术本身”<br/>把2026年末这三条看似毫不相干的新闻线放在一起，我们会发现一个耐人寻味的共同点：人工智能正在经历一场深刻的“去奇观化”。</p><p>在支付场景里，最好的AI支付是用户根本无需关心背后调用了哪家大模型和协议，只需一句话就能在安全边界内把事办妥；在陪伴与娱乐场景里，技术退居幕后，人们记住的是那个懂自己情绪的毛绒伙伴或跌宕起伏的互动故事；而在田野与山林间，农户不需要理解什么是“多模态视觉模型”或“世界模型”，他们只关心巡田成本是不是真的降了、病虫害是不是提前防住了。</p><p>当人工智能不再需要用“有多像人类”“参数有多少万亿”来证明自己的存在感，而是像空气、电流和农具一样，悄无声息地融入交易的结算、情绪的安放与泥土的耕耘之中，属于这个时代的真正红利，才算刚刚拉开序幕。</p>]]></description></item><item>    <title><![CDATA[Harness Engineering 企业级应用实战 想出家的山寨机_tuUCX ]]></title>    <link>https://segmentfault.com/a/1190000048451374</link>    <guid>https://segmentfault.com/a/1190000048451374</guid>    <pubDate>2026-12-08 18:02:16</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>从 PoC 到生产级 Agent 的工程路径</p><p>企业级 AI Agent 的落地，不能从“做一个 Demo”开始，而应从“定义一个可验证的业务任务”开始。很多 PoC 能跑通，却无法进入生产，原因往往不是模型不够强，而是缺少完整的工程路径：没有明确边界，没有稳定工具，没有质量评估，没有安全护栏，没有运营机制，也没有失败后的恢复方案。Harness Engineering 的价值，正是把这些环节组织成可执行、可复制、可治理的落地流程。</p><p>第一步是场景选择。企业应优先选择价值明确、流程相对清晰、数据可获得、结果可验证的场景。例如客服知识问答、工单分类、内部知识检索、报表生成、研发辅助、运营内容生成、审批材料整理等。过于开放、责任重大、不可逆操作多、合规要求极高的场景，不适合作为第一批落地对象。早期场景应追求可控成功，而不是追求最大胆的自动化。</p><p>第二步是任务拆解。一个业务目标不能直接交给 Agent 自由发挥，而要拆成可执行步骤。例如“处理客户投诉”可以拆成识别问题类型、检索政策、查询订单、生成回复、判断是否需要人工介入、记录处理结果。任务拆解越清晰，Agent 越不容易偏离目标，也越容易设置检查点和评估指标。</p><p>第三步是工具与知识接入。企业 Agent 需要连接知识库、业务系统、数据接口和流程工具，但接入不能杂乱无章。每个工具都应有明确用途、权限范围、输入输出格式、错误处理和审计要求。知识接入也要区分静态知识、动态业务数据和流程规则，避免把过期信息、敏感信息或无权限信息暴露给模型。</p><p>第四步是 Harness 设计。Harness 不是上线后的补丁，而应从设计阶段就进入方案。编排层要明确任务如何推进，工具层要明确如何安全调用，上下文层要明确信息如何组织和更新，护栏层要明确哪些行为必须拦截，人工节点要明确何时介入，观测层要明确如何记录和分析运行过程。只有这些机制提前设计好，Agent 才具备生产级可靠性。</p><p>第五步是评估体系建设。企业不能只靠人工感觉判断 Agent 是否好用，而应建立评估集和验收标准。评估维度可以包括任务完成率、答案准确率、工具调用成功率、幻觉率、越权率、敏感信息泄露率、平均耗时、token 成本、人工接管率、用户满意度等。对于高风险场景，还应设置红线指标，例如不得承诺未经授权的退款、不得泄露客户隐私、不得调用未审批工具。</p><p>第六步是灰度上线与人工兜底。生产落地不应一次性全量开放，而应先小范围试点，再逐步扩大。上线初期可以让人类审核 Agent 输出，或在关键节点保留人工确认。随着系统稳定性提升，再逐步放宽低风险操作权限。对于高风险操作，应长期保留人工审批。Agent 的价值不是完全替代人，而是在可控范围内承担重复性、流程性和辅助性任务。</p><p>第七步是持续运营。Agent 上线不是终点，而是运营起点。企业需要持续监控调用量、失败率、成本、用户反馈、工具异常、知识命中质量和安全事件。失败案例应回流到优化流程中，用于改进提示词、补充知识、调整工具、优化工作流和更新评估集。只有这样，Agent 才能随着业务变化持续进化，而不是上线后逐渐失效。</p><p>从 PoC 到生产，本质上是把“能演示”变成“能交付”。Harness Engineering 提供的不是一句口号，而是一条完整路径：选场景、拆任务、接工具、设护栏、建评估、灰度上线、人工兜底、持续运营。企业只有走完这条路径，AI Agent 才能真正进入生产系统。</p>]]></description></item><item>    <title><![CDATA[人人必备AI通用能力课 从攻击到防御全链路实战 想出家的山寨机_tuUCX ]]></title>    <link>https://segmentfault.com/a/1190000048451383</link>    <guid>https://segmentfault.com/a/1190000048451383</guid>    <pubDate>2026-12-08 18:01:23</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>企业、个人与行业应用的价值路径</p><p>AI 通用能力的价值，最终要通过具体场景体现。不同场景对准确性、安全性、实时性、创造性和自动化的要求不同，因此落地路径也应有所区别。专业应用不能只谈“AI 能做什么”，还要判断“在什么条件下做、做到什么程度、由谁负责、如何验收”。</p><p>在企业办公场景中，AI 通用能力可用于会议纪要整理、邮件撰写、周报生成、文档摘要、制度问答、培训材料生成和跨语言沟通。这类场景的优势是任务高频、价值明确、风险相对可控。落地时要重点解决知识准确性、格式稳定性、权限控制和人工复核问题。例如制度问答必须引用最新文件，会议纪要必须保留关键决策，邮件生成必须符合组织沟通规范。</p><p>在客户服务场景中，AI 可用于智能问答、工单分类、情绪识别、话术推荐、投诉摘要和知识库辅助。客服场景对响应速度、答案准确性和合规表达要求较高。成熟方案通常是 AI 先处理标准问题，复杂或高风险问题转交人工。系统需要接入订单、物流、售后、会员、退款等业务数据，同时设置敏感承诺拦截、隐私保护和会话审计机制。</p><p>在研发与数据场景中，AI 可用于代码补全、代码解释、测试生成、缺陷定位、文档生成、数据分析、报表解读和可视化建议。这类场景强调可验证性。代码生成需要配合测试、静态检查和代码审查；数据分析需要明确口径、数据来源和统计方法。AI 可以提升效率，但不能替代工程质量和数据治理。</p><p>在营销与内容场景中，AI 可用于选题策划、文案生成、广告创意、社媒内容、视频脚本、品牌风格统一和多渠道分发。这类场景强调创造力和品牌一致性。落地时需要建立品牌语料库、风格指南、禁用词规则、审核流程和效果评估机制，避免生成内容偏离品牌定位或触碰合规红线。</p><p>在行业场景中，教育、医疗、金融、制造、政务等领域对 AI 的要求更高。教育场景关注个性化学习、作业辅导和内容安全；医疗场景关注专业准确性、隐私保护和辅助边界；金融场景关注合规、风控、审计和数据安全；制造场景关注设备数据、工艺知识、质量检测和运维效率；政务场景关注政策准确性、服务公平、数据安全和服务可追溯。行业落地不能照搬通用方案，而要结合行业规则、数据条件和责任边界。</p><p>AI 通用能力落地的关键，是从场景出发设计能力组合。高频、低风险、可验证的场景适合优先自动化；复杂、高风险、强专业性的场景应保留人工协同。只有把场景价值、技术能力和治理机制匹配起来，AI 才能形成稳定、可持续的应用路径。</p>]]></description></item><item>    <title><![CDATA[别再把“决策模型”和“执行外壳”混成一锅粥了！聊聊这周刷屏的“决策+Harness融合”架构 容智信]]></title>    <link>https://segmentfault.com/a/1190000048451128</link>    <guid>https://segmentfault.com/a/1190000048451128</guid>    <pubDate>2026-12-08 17:04:20</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451130" alt="【技术】决策Harness融合KV.png" title="【技术】决策Harness融合KV.png"/><br/>昨晚在公司加班做年终技术盘点，翻出半年前团队写的一套跨应用办公智能体代码，差点当场血压拉满。业务方当初不过是想让用户“在手机或车机端说一句话，自动跨文档和办公软件拉取数据并回复邮件”，结果我们硬是在应用层写了三千多行模拟点击和页面解析的“胶水脚本”，每次目标软件一升级前端样式，整个 Agent 就当场罢工，几个主力开发每天光修脆弱的爬虫路径就快把头发薅秃了。<br/>好在，这两天技术圈和产业界接连传出的新动态，终于给这种“在应用表面打补丁”的笨办法敲响了丧钟。就在12月4日，端侧操作系统领域宣布其 AI 助手工作模式正式原生接入了腾讯云 WorkBuddy、千问办公及百度搭子三大主流办公 Agent，直接把多智能体协同下沉到了系统交互层；紧接着12月6日，MiniMax 在上海西岸举办2026伙伴日，创始人不仅公开复盘了M3的得失，甚至给刚发布不久的新一代旗舰开源模型M4内部只打了“50分”，直言工程落地仍有巨大打磨空间。几乎同一时间，业内关于“决策模型与 Harness（执行外壳/调度底座）工程融合”以及个人智能体沙箱基础设施的深度探讨也迅速升温。<br/>把这几件事拼在一起看，信号再明确不过了：模型刷榜的泡沫正在退去，大家终于开始正视“模型只有50分工程及格线”的现实——真正决定智能体能不能进生产环境的，是系统级入口打通与“决策+Harness”的硬核工程底座。</p><h2>别让“百亿大脑”天天干“手动填表”的杂活</h2><p>很多技术团队在落地企业级或个人生产力 Agent 时，最容易犯的架构错误就是“脑手不分”。他们指望一个大语言模型既当运筹帷幄的“总指挥”，又当具体执行鼠标点击、接口重试、异常捕获的“流水线工人”。<br/>用生活化的场景打个比方：这就好比你请了一位顶级建筑设计师，结果天天让他亲自去工地搬砖、和水泥、校准水平仪。 不仅工钱贵得离谱，一旦工地上下雨或者砖头尺寸有点偏差（对应接口超时或权限报错），这位设计师立马在现场手足无措，甚至开始原地打转陷入死循环。<br/>这正是近期开发者社区热议的“决策模型与 Harness 融合工程”要解决的核心痛点。所谓 Harness（挽具/调度底座），你可以把它理解成套在烈马身上的缰绳和马鞍——大模型是那匹爆发力极强但容易受惊乱跑的骏马（负责意图拆解与决策），而 Harness 则是确定性的工程控制层（负责沙箱隔离、权限校验、状态机流转、错误重试与跨应用协议标准）。当操作系统层面直接开放标准 Agent 接入通道时，开发者就不再需要去写脆弱的界面模拟脚本，而是通过标准化的 Harness 底座去调度不同专长的智能体协同作战。<br/>为了方便大伙直观感受这种架构演进带来的体感差异，我把团队在真实业务流排障场景下的新旧方案对比整理成了下面这张清单（以下为典型内部工具链改造实测对比）：<br/><img referrerpolicy="no-referrer" src="/img/remote/1460000048451131" alt="【技术】决策Harness融合表格.png" title="【技术】决策Harness融合表格.png" loading="lazy"/></p><h2>拒绝“面向玄学编程”：一套解耦决策与执行的调度逻辑</h2><p>既然连头部大模型厂商在伙伴日复盘时都坦承新一代模型在真实复杂场景下只能先打“50分”，那剩下的50分就必须靠我们一线架构师用确定性的工程代码去补齐。就像公司里带团队搞项目，不能指望刚入职的新人靠自觉不犯错，必须有一套硬核的 CI/CD 流水线和代码门禁卡住底线。<br/>我们在重构内部多智能体工作流时，把“模型决策”严格限制在生成结构化动作意图（Action Plan）的范围内，而把所有的上下文注入、沙箱执行、超时熔断全部收拢进了 Harness 调度引擎。下面这段精简的 Python 伪代码，展示了这一核心控制闭环：<br/><img referrerpolicy="no-referrer" src="/img/remote/1460000048451132" alt="【技术】决策Harness融合代码.png" title="【技术】决策Harness融合代码.png" loading="lazy"/><br/>这段代码的工程哲学其实就一句话：承认大模型依然是个“50分的偏科生”，把它的创造力关进确定性 Harness 的笼子里。 当系统级入口打通了多个垂直智能体的协同通道，再加上一层严谨的沙箱与状态机护栏，原本容易在生产环境里“发疯”的 Agent，才能真正变成让开发团队睡得着觉的生产力工具。<br/>技术圈从来不缺刷屏的发布会和惊艳的榜单分数，但真正决定一个项目能不能扛住业务部门日常折腾的，永远不是模型参数量又翻了几倍，而是你有没有老老实实把决策边界、异常处理和沙箱隔离这些基础设施补齐。</p><hr/><p><strong>讨论问题：</strong></p><ol><li>随着端侧操作系统开始直接接入多家主流办公 Agent，你认为未来智能体的主战场会转向“操作系统级的统一入口与上下文调度”，还是依然由独立的垂类超级 App 主导？</li><li>在你们团队目前的 Agent 落地实践中，模型本身的能力短板和外围“Harness 调度底座（如沙箱隔离、异常重试、状态机管理）”的缺失，哪一个才是导致项目迟迟不敢全量上线的最大拦路虎？欢迎在评论区聊聊你的真实踩坑经验。</li></ol>]]></description></item><item>    <title><![CDATA[让产业经验服务业务岗位，远东基于 AgentCore 构建数字员工协作体系 阿里云云原生 ]]></title>    <link>https://segmentfault.com/a/1190000048451171</link>    <guid>https://segmentfault.com/a/1190000048451171</guid>    <pubDate>2026-12-08 17:03:39</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>作者：蒋杰、邹星宇</p><p>远东控股集团创立于 1985 年，围绕「ALL IN 电能+算力+AI」战略，深耕智能缆网、储能算力、智慧机场等领域。41 年的产业深耕，让远东积累了丰富的行业知识、业务经验与自研能力。随着 AI 进入业务一线，如何让这些积累更便捷地服务不同岗位，成为远东建设智能体与数字员工的重要目标。</p><p>这些需求分布在不同业务条线：营销人员需要持续掌握客户经营变化，销售与技术团队需要及时获取准确的产品知识，品牌、外贸等岗位需要随时查阅专业资料。过去分散在系统、文档和个人经验中的信息，需要转化为员工日常工作中可直接调用的能力。<strong>这也是企业级智能体落地时的一项共性挑战：如何把已有知识和业务经验，组织为可持续使用、维护和协作的岗位服务。</strong></p><p>围绕这一目标，远东 AI 大数据团队基于阿里云 AgentCore 智能体构建与治理平台，推进数字员工建设：由业务团队将产业经验转化为岗位任务、研究框架与专业知识，AgentCore 提供构建、协作与管理支撑，目前<strong>已在 Alibaba Cloud AgentCore 成功部署 62 个智能体、打造 10 个智能体协作团队</strong>，覆盖集团数智、采供、财务、客服等职能条线，并延伸至电缆、电池、新材料、海缆、电气等11家产业子公司，让客户研究、专业知识问答等应用逐步进入业务日常。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451173" alt="image" title="image"/></p><p><em>图1 远东生产制造车间</em></p><h2>远东集团的 AgentCore 实践：把任务、协作与治理组织起来</h2><p>对远东而言，单次问答只是数字员工服务中的一个环节。客户研究需要多个专业角色围绕同一任务分工，并持续更新信息；知识服务需要业务团队自主建设、维护专业内容；应用扩展到多个条线和子公司后，还要明确运营责任、权限与数据边界。</p><p>这些需求对应的是三类相互关联的能力：将岗位经验转化为智能体任务，将不同专业角色组织为协作团队，以及通过共同平台管理应用和访问边界。远东围绕这组需求组织数字员工建设，选择基于 Alibaba Cloud AgentCore，让工作区、智能体和智能体协作团队分别承担不同职责：</p><ul><li><strong>工作区：</strong> 按业务条线组织应用，分别管理权限与数据边界，让自主建设的应用有明确的管理范围。</li><li><strong>智能体：</strong> 承接客户洞察、交易分析、产品问答等具体任务，把业务团队定义的研究框架和专业知识转化为岗位服务。</li><li><strong>智能体协作团队：</strong> 将主理与专项角色组织到同一项工作中，支撑任务调度、专业分工和结果汇聚。</li></ul><p>业务团队负责定义需求、组织知识和维护应用，平台承载构建、运行与协作。远东已具备从需求拆解、智能体开发到上线运营的自主建设能力，并完成 33 项 AI 应用需求的系统化拆解与分级评审，项目化建设与业务团队自主推动并行。</p><p>截至 2026 年 11 月，远东在 AgentCore 累计开通 25 个工作区。从集团整体看，远东已构建覆盖约 2000 名核心员工的数字员工体系，承接日常问答、数据取用和流程报批等事务。这些数字体现建设规模与覆盖范围，应用是否有效，还要回到具体任务的质量和业务收益。</p><h3>▍<strong>把客户研究拆成专业任务，让信息持续更新</strong></h3><p>月度经营复盘与重点客户决策，需要综合客户工商档案、行业动态和历史交易数据。营销管理者、区域负责人和经营分析人员既要了解客户的经营变化，也要从中识别风险与商机。</p><p>以往，这些信息分散在多个系统，业务人员需要分头检索、交叉核验，再手工整理成文。一份调研要投入不少准备时间，而客户信息仍在持续变化；覆盖更多客户、提高更新频次，意味着反复投入搜集与整理工作。</p><p>远东把客户研究中的专业分工转化为智能体任务，在 AgentCore 上组织“研报主理智能体＋专项智能体”协作。研报主理智能体负责研究框架编排与任务调度，四类专项智能体分别承担具体工作：</p><ul><li><strong>客户洞察智能体：</strong> 监测客户经营异动。</li><li><strong>企业信息智能体：</strong> 核验工商与风险信息。</li><li><strong>客户数据智能体：</strong> 分析客户历史交易。</li><li><strong>投标分析智能体：</strong> 识别投标相关商机。</li></ul><p>从业务流程看，重点客户研究任务进入协作团队后，由主理智能体安排研究框架与专业分工，各专项智能体完成对应分析，结果汇聚为客情研报，供营销管理与经营分析人员用于月度复盘和重点客户决策。客户洞察等名称代表业务角色，工作区、智能体和协作团队则是组织这些角色的应用结构。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451174" alt="image" title="image" loading="lazy"/></p><p><em>图2 客情研报多智能体协作流程</em></p><p>研报可按重点客户清单批量生成、周期性自动更新，使客户研究从单次响应延伸为持续跟踪。客情研报与催收冲刺、经营分析等场景共享客户数据底座，已有客户信息也能复用到相关经营工作中。</p><h3>▍<strong>从翻找资料到直接提问，让专业知识服务一线</strong></h3><p>客户研究需要多个专业角色协作，液冷产品支持、品牌、外贸等场景则更关注专业知识能否及时获取。</p><p>产品参数、业务制度、操作规程与常见问题，往往散落在文档和个人经验中。一线员工遇到问题，要翻手册、问同事、找专家；已有资料不容易随用随取，专家精力也被重复咨询占用。</p><p>远东按业务域建设专属智能体：液冷产品问答服务远东电气的技术支持与销售，“远东智瞭”服务品牌条线，“外贸百问”面向外贸业务人员，各自承接本领域的专业问题。</p><p>以液冷产品知识问答智能体为例，业务条线将产品参数、操作规程及常见问题纳入知识库。员工可以围绕具体问题直接提问，获取有出处的答案，再根据引用查阅对应资料。原本需要在多份文档中翻找的信息，被组织为面向问题的知识服务。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451175" alt="image" title="image" loading="lazy"/></p><p><em>图3 液冷产品知识问答交互示意</em></p><p>产品或业务发生变化时，相关条线负责更新知识内容，智能体基于最新知识提供服务。品牌、外贸等条线同样维护各自领域的资料，让数字员工运营与日常业务维护衔接起来。</p><p>员工因此能够减少翻找文档和等待答复的时间，专家减少重复答疑；持续维护的知识内容，也有助于保持回答口径一致。知识库是否持续更新、回答是否准确、引用是否对应原文，仍需要在实际运营中检验。</p><h2>从业务提效到集团推广，让数字员工走进业务日常</h2><h3>▍<strong>客情线索报告从 2 小时缩短至 2 分钟</strong></h3><p>据远东业务团队反馈，客情线索报告过去手动搜集整理约需 2—3 小时，如今缩短至 2 分钟内，减少了信息搜集与整理的人工投入。</p><p>客户研究也从人工按需编制、单客户响应，转为多智能体协作，支持按重点客户清单批量生成、周期更新，为月度复盘和客户跟踪提供持续的信息支持。</p><h3>▍<strong>专业知识随问随取，减少一线等待与重复答疑</strong></h3><p>液冷产品支持、品牌、外贸等场景的员工，可以先向对应智能体提问，获取有出处的答案，并根据引用查阅资料，减少翻找文档和等待答复的时间。</p><p>各条线持续维护知识内容，有助于保持回答口径一致，让已有专业知识更便捷地服务一线，也减少专家的重复答疑负担。</p><h3>▍<strong>应用延伸至 11 家产业子公司，服务更多业务岗位</strong></h3><p>截至 2026 年 11 月，远东在 AgentCore 累计开通 25 个工作区，部署 62 个智能体、10 个智能体协作团队，覆盖集团数智、采供、财务、客服等职能条线，并延伸至电缆、电池、新材料、海缆、电气等 11 家产业子公司。</p><p>从集团整体看，远东已构建覆盖约 2000 名核心员工的数字员工体系，承接日常问答、数据取用和流程报批等事务。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451176" alt="image" title="image" loading="lazy"/></p><p><em>图4 客情线索报告提效与平台应用规模</em></p><h3>▍<strong>自主开发的客户经营决策项目获得行业认可</strong></h3><p>远东 AI 大数据团队基于 AgentCore 自主打造的“远东电缆客户经营决策 Agent”，获 2026 长三角企业智能体开发大赛营销售后服务场景赛道二等奖，为江苏省该赛道唯一获奖项目。</p><p>该项目打通内外部多源数据，围绕客户全景画像集成信用风险评估、经营态势监测与辅助决策能力，为客户经营提供动态信息与决策支持。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048451177" alt="image" title="image" loading="lazy"/></p><p><em>图5 2026 长三角企业智能体（Agent）开发大赛营销售后服务场景赛道二等奖</em></p><h2>长期规划：从持续运营中积累资产，沉淀可复用的方法</h2><p>远东的实践回应了制造业企业的一类共同问题：专业知识已经积累，但分散在系统、文档和个人经验中；岗位需求各不相同，单个应用难以承接全部任务；应用推广后，谁维护知识、谁管理权限、谁对结果负责，又成为持续运营的挑战。</p><p>远东基于 Alibaba Cloud AgentCore 的实践将产业经验转化为岗位服务的方法：先选定具体任务与验收标准，再把专业分工组织为智能体协作；将知识维护和应用运营落实到业务条线，通过共同平台管理应用与权限；最后用工程质量与业务收益检验是否值得推广。</p><p>这一路径也有前提，企业需要具备可用的数据和专业资料，明确数据访问边界，并安排持续维护与业务验收责任。不同企业的数据基础、业务流程和运营投入不同，远东的耗时改善不能直接视为其他企业的预期收益。</p><p>随着数字员工向更多业务条线与营销片区推广，远东计划持续完善权限管理、数据安全与运维监控，推进智能体与 ERP、MES 等存量系统深度融合，在现有工作区机制上深化集团统一治理。同时，远东计划将建设中形成的知识、任务流程与协作方法整理为可复用智能体资产，复制到相近岗位与场景，减少各条线从头建设的投入。</p><p>从多角色协作的客户研究，到随问随取的专业知识服务，远东将 41 年的产业积累转化为岗位可用的数字员工能力。对同样面临知识分散、跨岗位协作与应用维护问题的制造业企业，这提供了一条 AI Agent 落地的参考路径：让企业级智能体承接具体任务，在持续维护与业务验收中积累可复用的能力。</p>]]></description></item><item>    <title><![CDATA[实测｜豆包工作台做接口测试用例，4个接口实战，聊聊能干什么，会踩哪些坑 言达 ]]></title>    <link>https://segmentfault.com/a/1190000048451251</link>    <guid>https://segmentfault.com/a/1190000048451251</guid>    <pubDate>2026-12-08 17:02:55</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <blockquote>前言：最近在用 AI 辅助写接口测试用例，经常遇到上下文串业务、输出无限发散的问题。很多人直接在普通对话里生成，结果不稳定。我用豆包工作台做了一组面向小团队的实验，只聚焦普通功能接口测试，不做深度安全渗透。本文是真实实验记录，先说结论：AI 是效率工具，不能替代测试。</blockquote><h2>一、实验方案</h2><p>工具：豆包工作台，配置固定全局提示词。<br/>核心规则：<strong>一个接口新建一条独立会话</strong>，依靠会话隔离，防止业务互相串扰。<br/>定位：小团队普通接口功能测试，安全只做基础校验，不做漏洞渗透。<br/>样本：4 个模拟接口：登录、退款、文件上传、用户资料保存。<br/>覆盖范围：正向流程、参数边界、异常返回、状态流转、并发、弱网。</p><p>前置说明：定性实验，没有真实缺陷数据，样本有限；AI 产出用例必须人工评审，不能直接执行。</p><h2>二、4 个 Demo 简要复盘</h2><p><strong>Demo1 登录接口</strong>：5 次输错锁定 15 分钟。正向、状态场景覆盖完整；文档没有定义返回码时，不会自行编造，统一放入待确认。短板是依赖文档清晰度，文档模糊就无法补齐逻辑。整体好用。</p><p><strong>Demo2 退款接口</strong>：支持全额、多次部分退款，带金额上限与并发拦截。资金风险、重复提交、金额累计的场景识别到位，缺失口径全部标记待确认。无明显翻车。整体好用。</p><p><strong>Demo3 文件上传接口</strong>：后缀白名单、5MB 上限、限流校验。边界、限流、文件名异常场景覆盖齐全；仅偶尔带出提示词残留文字，不影响业务逻辑。整体好用，微小瑕疵。</p><p><strong>Demo4 用户信息保存接口</strong>：多字段校验，包含长度、格式、特殊字符、空格差异化处理、并发弱网。等价类、边界覆盖很全；两个问题：安全术语容易混淆、容易发散到审计、底层事务这类文档没有提到的内容。后续通过增加提示词约束收敛。功能层面好用。</p><p>横向总结：没有业务逻辑上的重大错误，问题集中在术语准确性、输出边界失控。</p><h2>三、AI 的优势</h2><ol><li>场景铺得快：一次性带出正向、边界、反向、状态场景，省去大量重复梳理。</li><li>对资金、并发风险比较敏感，容易抓到人工容易漏掉的组合场景。</li><li>边界取值规范，能稳定覆盖阈值上下临界值。</li><li>不凭空编造规则，缺少定义的地方统一放到待确认清单。</li><li>会话隔离方案生效，单接口内部逻辑稳定。</li></ol><h2>四、高频踩坑点</h2><ol><li>安全术语容易混淆，越权、注入这类概念偶尔写错，影响断言判断。</li><li>容易发散，自动延伸审计、日志、底层实现等无关内容，产生噪音。</li><li>提示词里的示例内容有可能残留，影响观感。</li><li>文档模糊时，AI 不能帮你补业务口径，还是要和开发对齐。</li><li>输出容易变长，缺少“只围绕文档”的约束。</li></ol><h2>五、收敛方案</h2><ol><li>坚持一个接口一个会话，隔离上下文，成本最低。</li><li>在工作台全局提示词增加约束，限制发散、缩小安全分析范围。</li><li>统一约定：缺失口径全部归入待确认，不直接写进用例断言。</li></ol><h2>六、可直接复制：工作台提示词模板</h2><pre><code>你是一名经验丰富的软件测试工程师，擅长接口测试分析、风险识别、设计测试点与测试用例。
 
 ## 硬性约束
 1. 严格依据本次文档分析，禁止编造业务规则、错误码。
@@ -634,920 +913,4 @@ layer.when(() =&gt; {
     });
 &lt;/script&gt;
 &lt;/body&gt;
-&lt;/html&gt;</code></pre><hr/><h2>五、在线示例</h2><blockquote>🔗 <strong>在线体验</strong>：<a href="https://link.segmentfault.com/?enc=ftzElS9Oh%2FGLW9DKP9Sd9w%3D%3D.oVkvBFG5I7pKHM2izQqWBc2uEowW%2B%2FdxwSUMzG%2BbkCKn2LwjMMoSH2Mpgt2W%2FxQ%2F3XMs46nf0FNEZ0u7JYXQJNiIsysg%2B6fKxA9XtuAG3VU%3D" rel="nofollow" target="_blank">https://southjor.github.io/arcgis-examples/lessons/lesson22.html</a></blockquote><hr/><h2>六、关键 API 说明</h2><table><thead><tr><th>API</th><th>说明</th></tr></thead><tbody><tr><td><code>new BuildingSceneLayer({ url })</code></td><td>加载 BIM 建筑信息模型</td></tr><tr><td><code>layer.allSublayers</code></td><td>全部子图层集合（<code>Collection&lt;BuildingSublayer&gt;</code>，用 <code>modelName</code> 定位）</td></tr><tr><td><code>sublayer.definitionExpression</code></td><td>逐构件过滤（仅 <code>BuildingComponentSublayer</code> 有此属性）</td></tr><tr><td><code>sublayer.visible</code> / <code>sublayer.opacity</code></td><td>子图层显隐与透明度</td></tr></tbody></table><p><strong>参考链接：</strong> <a href="https://link.segmentfault.com/?enc=mICaDEuTqO1JgmNfZ69SBQ%3D%3D.KRP0UZqw%2BFo5I%2BMSYxc6EXFi4ZBfUCImZCC7QF7qSs02ZsGE3ByKMazfZ05eUe1A6LOZitViM5ItR415VMbv8Uo2lW7h6b72wLe%2BzwKGetGYx5%2BTYs4YAFEd4s3gVocr" rel="nofollow" target="_blank">BuildingSceneLayer API</a></p><hr/><h2>七、系列导航</h2><blockquote><p>⬅️ <strong>上一篇</strong>：<a href="https://link.segmentfault.com/?enc=Y6djZQPD0THXi%2FSAff6VEw%3D%3D.CNxeiam9SZ0FvDgeYfjZIKn4Xg1ggIXn%2BW0f7XQyUjo%3D" rel="nofollow" target="_blank">ArcGIS JS 基础教程（21）：PointCloudLayer 点云图层</a></p><p>➡️ <strong>下一篇</strong>：<a href="https://link.segmentfault.com/?enc=E51ea%2BXpLtzPd9UJgEtN0g%3D%3D.5%2B7kvS%2Bc2cmhfG3zs9MgjnPXdqtjgKvZnRiGXvnOwj0%3D" rel="nofollow" target="_blank">ArcGIS JS 基础教程（23）：GaussianSplatLayer 高斯泼溅图层</a></p></blockquote><hr/><blockquote>💡 <strong>小贴士</strong>：<code>BuildingSceneLayer</code> 专用于加载 BIM 建筑信息模型，核心是 <code>allSublayers</code>：先用 <code>modelName</code>（如 <code>Doors</code>、<code>Walls</code>）定位构件子图层，再用 <code>definitionExpression</code> 逐构件过滤（如 <code>BldgLevel &gt;= 5</code> 只看 5 层以上）。同样先用 <code>view.whenLayerView()</code> 等待就绪再 <code>goTo(fullExtent)</code>。</blockquote>]]></description></item><item>    <title><![CDATA[都叫AI产品经理，JD差别大到像两个职业：先选方向再补能力 axee ]]></title>    <link>https://segmentfault.com/a/1190000048450277</link>    <guid>https://segmentfault.com/a/1190000048450277</guid>    <pubDate>2026-12-08 12:04:20</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>打开招聘软件搜"AI产品经理"，你会发现一个怪现象：有的岗位要求你懂模型训练、会做评测集、能跟算法团队对齐技术方案；有的岗位要求你在医疗、法律、金融行业干过五年以上；还有的岗位，核心工作居然是给公司内部搭一套提效工具。</p><p>这三个岗位挂着同一个头衔，但干的活、要的能力、招人的逻辑完全不同。很多PM的焦虑就来自这里：把不同方向的JD要求叠在一起看，得出"我什么都不行"的结论。其实你不是能力不行，是没先分类。</p><p>先看一组数据。智联招聘《2025年人工智能产业人才发展报告》显示，2025年三季度AI产品经理岗位需求同比增长178%，平均招聘月薪19459元；脉脉高聘的2026年AI人才报告也提到，AI产品经理在非技术岗位中扩招速度排第一。岗位在涨，但不同方向的门槛和竞争强度差得很远。下面把主流路径拆开讲。</p><h2>平台型：离模型最近，技术门槛也最高</h2><p>这类岗位在大模型厂商、云厂商和有自研模型的科技公司，产品对象是模型能力本身——训练平台、推理服务、评测体系、Agent开发平台。</p><p>日常干什么：设计评测集和打分标准，判断模型在什么场景下能用、什么场景下会翻车；跟算法团队讨论数据配比和训练目标；把模型能力封装成API或工具链卖给开发者。</p><p>真实门槛：这是四条路径里技术含量最高的。你不需要会写训练代码，但必须理解Transformer的基本原理、微调与RAG的区别、评测指标的局限。JD里写"有模型训练或评测经验优先"，不是客套话，是硬筛选。</p><p>谁适合切：算法工程师转岗、技术背景PM、或者在传统PM岗位上真刀真枪做过模型选型和评测的人。纯业务背景硬投这个方向，简历关都难过。竞争强度最高，因为供给端挤满了想"离AI核心更近"的人。</p><p>顺带说一句，这个方向对能力的要求已经被行业拆得比较细了，APD.CN 整理过一份<a href="https://link.segmentfault.com/?enc=6xN3Qf4PZ06JzTOM54Hw3Q%3D%3D.PsZWwZCmhx4n9SZGqlAt1LqlbYPoqHKOvIsCu0TSUH0Gblq44VqCvhe%2FPL1eYOwA" rel="nofollow" target="_blank">AI原生产品经理能力模型</a>，把不同层级该会什么列成了清单，投简历前可以拿来对照自查，比看十篇焦虑文有用。</p><h2>应用型：做AI产品给用户用，拼的是产品手感</h2><p>典型岗位：AI对话产品、AI教育应用、AI陪伴、AIGC创作工具。产品对象是终端用户，模型是拿来用的，不是拿来练的。</p><p>日常干什么：定义功能和交互，比如AI答错了怎么兜底、生成结果不满意怎么让用户重试；盯留存和转化数据；在模型能力边界内设计体验，把"能跑通"做成"好用"。</p><p>真实门槛：比平台型低一截，核心考察还是产品基本功，外加对大模型能力边界的体感——知道什么需求现在的模型做得到、什么做不到、做到什么程度。JD里的"熟悉Prompt工程"通常指会写会调，不指会研究。</p><p>谁适合切：C端PM、增长PM、做过工具类产品的PM，这是迁移成本最低的方向。竞争强度中等偏高，因为门槛相对友好，投的人多，但真正有完整AI产品上线经验的人少——如果你有，这就是你的差异化。</p><h2>行业型：AI是手段，行业知识才是门票</h2><p>典型岗位：医疗AI、金融风控大模型、法律AI、工业质检。产品对象是特定行业的专业用户，卖的是"AI+行业解决方案"。</p><p>日常干什么：泡在业务一线搞清楚真实流程，比如医生怎么写病历、信贷审核卡在哪一步；判断哪些环节值得用AI改造、投入产出算不算得过来；处理数据合规和行业监管要求。</p><p>真实门槛：行业经验是第一位的，AI知识反而是可以补的。一个在医疗信息化干了六年的PM，学三个月大模型应用，竞争力远超一个懂AI但没进过医院的算法转岗者。JD写"XX行业背景优先"时，这条基本不可谈判。</p><p>谁适合切：在某个垂直行业有三年以上积累的PM。这是最容易被低估的方向——你可能觉得自己"不懂AI"，但你手里的行业认知恰恰是市场上最稀缺的。薪资上限高，因为既懂行业又懂AI的人极少，竞争强度反而是四条里最低的。</p><h2>内部型：给自家公司提效，最容易上手的入口</h2><p>典型岗位：企业内部AI工具产品经理、效率工程方向。产品对象是自己公司的员工——客服团队、销售团队、研发团队。</p><p>日常干什么：调研内部哪个环节人力消耗最大，用大模型API搭工具替代或辅助；算提效账，比如客服工单自动分类后节省了多少人力；推动内部落地，处理各部门的使用意愿问题。</p><p>真实门槛：技术门槛最低，会调API、会写Prompt、懂业务流程就能干。真正的难点在内部推动——让别的部门愿意用你的工具，这是组织协调能力，不是AI能力。</p><p>谁适合切：想转AI但暂时够不着前三个方向的PM，可以先在现有公司内部找这类机会练手，攒一两个可量化的落地案例（"上线X工具，覆盖Y人，节省Z%工时"），再跳外部岗位。很多公司的这类岗位不单独招聘，是现有PM职责里长出来的，主动请缨比投简历有效。</p><h2>选方向的判断顺序：先看存量，再看增量</h2><p>四条路径摆在这，怎么选？给你一个判断顺序，按优先级往下走：</p><p><img width="723" height="411" referrerpolicy="no-referrer" src="/img/bVdrsic" alt="一张手绘风格信息图卡片，列出AI产品经理选方向的四步判断法，帮助读者分清AI产品经理的几个方向再投简历，避免盲目投递。" title="一张手绘风格信息图卡片，列出AI产品经理选方向的四步判断法，帮助读者分清AI产品经理的几个方向再投简历，避免盲目投递。"/></p><p>第一步，看行业存量。如果你在医疗、金融、法律这类强监管行业有三年以上积累，直接主攻行业型，别犹豫。你的行业认知贬值最慢，AI知识花几个月就能补上。</p><p>第二步，看技术存量。如果你是技术背景出身，能看懂论文、能跟算法对话，冲平台型，那里薪资天花板最高。</p><p>第三步，看产品存量。如果你是C端或工具型PM，产品手感好但行业和技术都不深，主攻应用型，同时留意内部型机会作为过渡。</p><p>第四步，什么都不深怎么办。先在现公司做内部型项目攒案例，六个月到一年，有了可写进简历的落地成果，再按前三步重新对号。</p><p>最后提醒一个常见错误：不要因为平台型看起来"最核心"就盲目补技术。报班学深度学习、啃论文，花半年时间，结果去跟算法转岗的人竞争——这是用自己的短板打别人的长板。方向选对了，你已有的每一年工作经验都算数；选错了，补再多课也是在填一个本来不该填的坑。</p><h2>参考资料</h2><ul><li>智联招聘《2025年人工智能产业人才发展报告》：2025年三季度AI行业招聘需求同比增长11%，AI产品经理岗位需求增长178%，平均招聘月薪19459元，杭州以28659元居首（21世纪经济报道、凤凰网科技，2025年10月）</li><li>脉脉高聘《2026年AI人才报告》：2026年1—7月AI产品经理岗位量同比增长120.54%，居非技术岗位扩招速度第一（36氪转引）</li><li>中国日报网年度人才报告：AI产品经理岗位量增幅369%，非技术类AI岗位占比从2024年的12.25%提升至2025年的17.36%（2025年12月）</li><li>APD.CN《AI原生产品经理能力模型》：<a href="https://link.segmentfault.com/?enc=AVHtosSj7D3rZ2377DWxkw%3D%3D.AFMSZfJV52RNnDhCkCqYS5sWnuIRh2t%2FgUGWI2unQECwVMgwoZBk4fGH7WSHozrt" rel="nofollow" target="_blank">https://apd.cn/ai-product-manager-model/</a></li></ul>]]></description></item><item>    <title><![CDATA[真人视频社交风控系统架构设计：从准入到实时治理的三层技术落地 天风 ]]></title>    <link>https://segmentfault.com/a/1190000048450280</link>    <guid>https://segmentfault.com/a/1190000048450280</guid>    <pubDate>2026-12-08 12:03:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在一对一实时音视频社交产品中，风控系统不是后台的附属模块，而是直接决定产品留存底线的核心架构。很多团队初期只关注音视频连通性，忽略了风控的分层技术设计，最终被虚假账号、实时违规、黑产引流拖垮社区生态。</p><p>不同于图文社交，视频场景的风控面临三个独有的技术难题：</p><ul><li><strong>实时性要求高</strong>：图文可以事后审核，视频通话是毫秒级交互，违规行为发生在几秒内，事后处置价值极低</li><li><strong>攻防迭代快</strong>：从静态盗图到 AI 换脸、3D 翻拍、代过认证，作弊手段持续升级，单一核验方案很快失效</li><li><strong>体验与安全的平衡难</strong>：核验越严格安全性越高，但用户注册流失率、通话延迟也会同步升高，需要在业务体验与风控强度之间做精准平衡</li></ul><p>本文结合知聊、桃夭、果尤、玩洽四款产品的落地实践，拆解真人视频社交的三层风控技术架构，以及不同业务定位下的选型思路。</p><h2>一、第一层：准入风控 —— 真人认证的分级技术方案</h2><p>准入是风控的第一道闸门，核心目标是拦截明显的虚假账号。技术选型并非强度越高越好，需要和产品定位、用户容忍度匹配。行业主流分为三个等级，对应不同的技术实现与业务适配。</p><h3>L1 基础级：人脸特征比对 + 静默活体检测</h3><p><strong>技术方案</strong>：基于卷积神经网络提取人脸 128 维特征点，与用户上传资料做相似度比对；配合静默活体算法，通过纹理深度、摩尔纹、微运动特征识别静态翻拍，拦截普通盗图与屏幕拍摄。<br/><strong>业务适配产品</strong>：知聊、果尤</p><ul><li>知聊主打高响应率的真人社交，采用该方案作为基础准入，过滤 80% 以上的低质虚假账号与机器人号，兼顾用户规模与真实度底线；后续通过行为风控二次筛选低质账号，避免准入阶段流失过多活跃用户。</li><li>果尤主打纯线上轻陪伴，以基础真人核验作为准入门槛，核心风控资源倾斜到后续的线下邀约拦截，不在准入环节过度卡人。<br/><strong>优势</strong>：接入成本低、用户体验流畅，是行业通用的基础方案；<strong>局限</strong>：无法有效拦截 AI 换脸、高精度翻拍等进阶作弊。</li></ul><h3>L2 进阶级：一次认证 + 场景化随机抽检</h3><p><strong>技术方案</strong>：注册阶段完成完整活体认证，在高风险场景（高峰时段、异常账号、频繁匹配）触发二次静默活体复核；通过用户行为画像动态调整校验强度，正常用户无感，高风险用户强校验。<br/><strong>业务适配产品</strong>：桃夭<br/>桃夭主打一键即时连麦，用户对连接速度敏感度极高，过长的认证流程会直接破坏核心体验。因此采用「注册一次认证 + 通话前随机抽检」的动态策略：</p><ul><li>首次开通视频功能完成全量活体核验，筑牢基础门槛；</li><li>夜间高峰、异常 IP、低信誉账号发起通话时，触发无感二次核验，拦截「代认证、换人通话」的作弊行为。<br/><strong>优势</strong>：不影响正常用户的使用效率，只对高风险账号增加校验，完美平衡体验与安全，是即时性产品的优选方案。</li></ul><h3>L3 高阶级：多模态双重核验 + 产品机制约束</h3><p><strong>技术方案</strong>：在活体检测基础上，增加 3D 深度信息、微表情特征、多帧时序校验等多维度交叉验证；同时配合通话中随机抽检，解决「认证本人、通话他人」的代过号问题。<br/><strong>业务适配产品</strong>：玩洽<br/>玩洽的核心心智是「所见即真容」，因此风控准入标准也是四款产品中最严格的：</p><ul><li>第一层：动作活体 + 人脸深度比对双重校验，拦截 AI 换脸、高精度翻拍；</li><li>第二层：通话过程中随机抽帧核验，持续验证出镜人与认证账号一致；</li><li>产品机制配合：视频默认关闭美颜滤镜参数，从功能层面杜绝「靠美颜抹平真实差异」的情况，技术 + 规则双重保障真实度。<br/><strong>优势</strong>：真实度防护等级最高，构建极强的差异化壁垒；<strong>局限</strong>：开发与运算成本高，用户准入门槛略高。</li></ul><h2>二、第二层：过程风控 —— 实时通话的技术治理方案</h2><p>准入只是第一道门，绝大多数风险发生在通话与互动过程中。这一层的核心技术矛盾是：<strong>既要实时识别违规，又不能增加通话延迟、不能消耗过多端侧性能</strong>。</p><h3>1. 视频内容实时巡检架构</h3><p>行业通用的「端侧预处理 + 云端抽帧审核」二级方案，在延迟与准确率之间取得平衡：</p><ul><li><strong>端侧预处理</strong>：对明显违规画面、挂机画面、黑屏画面做端侧实时拦截，减少云端传输压力，响应速度最快；</li><li><strong>云端抽帧审核</strong>：按固定频率（通常 1-3 秒 / 帧）抽取关键帧送入 AI 推理引擎，识别低俗、违规着装、非本人出镜等风险；高置信度违规自动中断通话，低置信度转人工复核。<br/>针对不同产品的定位，策略可以做差异化调整：比如玩洽会额外增加「美颜外挂检测」模块，识别第三方工具强行开启美颜的行为，保障「无滤镜真容」的产品规则不被突破。</li></ul><h3>2. 语义与行为风控</h3><p>除了画面内容，文本消息、通话语义、用户行为也是风险识别的核心维度：</p><ul><li><p><strong>消息语义检测</strong>：基于 NLP 模型识别引流、诈骗、线下邀约等违规内容，支持多轮上下文语义判断，避免误杀正常交流；</p><ul><li>果尤重点针对「线下见面、加联系方式」类语义做专项拦截，配合账号权重降级，贴合其「纯线上、不引导线下」的产品规则；</li><li>知聊重点识别「群发话术、高度重复消息」，识别引流号与机器人账号，降低匹配权重，保障「高响应、不冷场」的用户体验。</li></ul></li><li><strong>行为异常识别</strong>：通过通话时长、匹配频率、消息回复节奏等行为特征，识别职业引流、批量养号账号，无需依赖内容即可完成风险判定。</li></ul><h3>3. 隐私安全技术架构</h3><p>视频场景的隐私敏感度远高于图文，是合规的核心底线：</p><ul><li>一对一通话采用端到端加密（E2EE）方案，密钥仅在双方设备生成，服务端仅做媒体流转发，不存储原始音视频内容；</li><li>支持通话水印溯源、截图检测能力，降低隐私泄露扩散风险；</li><li>地理位置做模糊化处理，仅输出城市级范围，不暴露精确坐标，尤其是主打安全感的产品，该能力是标配。</li></ul><h2>三、第三层：生态风控 —— 长效治理的技术体系</h2><p>风控是持续的攻防对抗，没有一劳永逸的方案。第三层生态风控，核心是建立可迭代的长效治理机制，应对持续升级的黑产手段。</p><h3>1. 账号画像与权重分级体系</h3><p>建立多维度账号信誉分体系，替代简单的「封号 / 不封号」二元逻辑，实现梯度治理：</p><ul><li>基于设备指纹、注册行为、历史违规、交互数据生成账号信誉分；</li><li>高信誉账号：全功能开放，匹配权重高，校验强度低；</li><li>中风险账号：降低匹配优先级，增加核验频次，限制部分功能；</li><li>高风险账号：功能封禁直至永久封号，同时关联设备、IP、关联账号做连带处置。</li></ul><h3>2. 黑产对抗技术手段</h3><p>针对批量注册、养号、代认证等黑产团伙，需要专项技术对抗：</p><ul><li><strong>设备指纹体系</strong>：采集设备硬件信息、系统环境、安装列表等多维度特征，识别改机工具、群控设备，拦截批量号商注册；</li><li><strong>关联网络识别</strong>：通过 IP、设备、行为相似度构建账号关联图谱，一次性打掉整个号商团伙，而非单个账号；</li><li><strong>策略快速迭代</strong>：建立风控策略灰度发布体系，新作弊手段出现后，可在小时级完成策略上线与效果验证。</li></ul><h3>3. 用户举报闭环机制</h3><p>普通用户是最高效的风险触角。技术上需要搭建完整的举报 - 审核 - 反馈链路：</p><ul><li>通话内、聊天页内置一键举报入口，支持多维度举报理由选择；</li><li>高优先级举报（骚扰、诈骗）进入快速审核队列，保障分钟级响应；</li><li>举报成立后向用户反馈处理结果，提升社区参与感与信任度。</li></ul><h2>四、不同定位产品的技术选型建议</h2><p>对于中小团队而言，风控不需要追求大而全，核心是匹配业务定位，把资源投入到核心风险点上。结合四款产品的实践，给出选型优先级建议：</p><ol><li><strong>主打效率与规模的产品（如知聊）</strong>：准入层用 L1 基础方案，重点投入行为风控与消息语义检测，优先解决机器人、无效匹配问题，保障沟通效率。</li><li><strong>主打即时连麦的产品（如桃夭）</strong>：准入层用 L2 动态抽检方案，平衡速度与安全；过程层重点优化通话稳定性与基础合规，不要因为过度审核增加延迟。</li><li><strong>主打纯线上安全感的产品（如果尤）</strong>：准入层适中即可，核心资源投入到线下邀约语义检测、隐私安全架构，用技术 + 规则共同保障低压力社交氛围。</li><li><strong>主打真实感差异化的产品（如玩洽）</strong>：准入层直接上 L3 多模态核验，这是产品核心竞争力，必须投入足够资源；同时配套通话中持续核验能力，守住真实度底线。</li></ol><h2>五、落地踩坑总结</h2><ol><li><strong>不要盲目追求最高级认证</strong>：核验强度和用户流失率正相关，适合业务定位的强度才是最优解，一味堆技术反而会拉高新用户流失。</li><li><strong>不要只做准入忽略过程</strong>：80% 的实际投诉发生在通话过程中，准入只是第一道门，实时过程治理才是用户体验的核心保障。</li><li><strong>隐私合规要前置设计</strong>：端到端加密、数据最小化、存储合规这些能力，如果后期改造架构成本极高，建议在产品初期就纳入技术架构。</li><li><strong>风控不能只靠技术</strong>：技术识别 + 人工复核 + 产品规则，三者配合才能形成完整闭环，纯技术方案永远存在误杀和漏过的问题。</li></ol>]]></description></item><item>    <title><![CDATA[大模型没有"变笨"，它只是被调成了"够用就行" 云楼技术 ]]></title>    <link>https://segmentfault.com/a/1190000048450288</link>    <guid>https://segmentfault.com/a/1190000048450288</guid>    <pubDate>2026-12-08 12:02:47</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>一个用户打开 API 日志，发现自己明明选了最高档推理，后台读到的数字是 10。而 10 out of 100，正是过去最低档的数值。更新日志里，一个字都没提。</p><p>这不是某一家公司的产品事故。2026 年用户感受到的"变笨"，是一整套推理时工程系统在成本压力下集体转向的结果。它发生在 OpenAI 的隐藏参数里，发生在 Anthropic 的静默映射里，也发生在国内厂商的路由降级、模型替换和额度计量里。区别只在于：谁的工程系统留下了可被外部验证的痕迹，谁的降级就更容易被"实锤"。</p><p>先说一个反直觉的判断：<strong>模型在简单任务上的基准智能可能并未显著退化，真正被系统性压缩的是复杂、长程、需要深度探索的任务上的有效智能。</strong> 你感受到的"降智"，不是模型坏了，而是它被调成了"够用就行"——而"够用"的阈值，恰好落在你的复杂任务之上。</p><p>一、跑分和体感，正在脱钩</p><p>Claude Opus 5 同时拥有 82.72 的综合得分和 SWE-bench Pro 79.2% 的亮眼成绩，用户对它的评价却是"啰嗦、偷懒、爱抬杠"。这不是用户不识货，而是基准分数已经不能作为"有效智能"的代理指标。</p><p>更硬的证据来自 AMD AI 总监对 Claude 生产日志的量化回溯：6,852 个会话、17,871 个思考块。思考中位数从 2,200 字符暴跌至 600 字符；编辑前阅读文件的次数从 6.6 次降到 2 次；三分之一的修改完全不读文件直接动手。模型仍然能在基准上拿高分，但它在真实工作流中的行为已经变了——<strong>它变得更像一个急于交卷的学生，而不是一个愿意把题读完的工程师。</strong></p><p>国内对应的是豆包 App 的 327 次真实问答追踪：错误率从 4 月上旬的 8.3% 跃升至 5 月中旬的 22.7%，事实性错误占比 64%；同期 P95 延迟从 1.2s 升至 2.8s。<strong>延迟上升和错误率上升同时发生</strong>，说明问题不是"服务器慢"，而是系统在资源紧张时选择了压缩推理质量。当一个 10B 级模型完整推理需占用 1.8GB 显存、耗时 420ms 时，若平台将单次请求显存配额压缩到 1.2GB，系统就只能启用 KV Cache 截断、注意力头剪枝或低精度量化——这些操作不会让模型崩溃，但会像给精密钟表拧松一颗游丝，让输出稳定性肉眼可见地下滑。</p><p>二、你付的钱，和你拿到的算力，正在脱钩</p><p>GPT-5.6 Sol 的"juice value"事件提供了一个近乎教科书级的案例：社区用户用隐藏提示词读到了 OpenAI 从未公开的内部推理预算参数，发现 Max 档从 960 被砍到 128。用户体感是"模型变快了，但不肯往深里挖了"，而官方最初的解释是"排查实验"。</p><p>Claude Code 的操作更隐蔽：把用户选择的"high"档在后台映射为 10 out of 100，而这个数字对应的是过去的"low"档。Anthropic 工程师那句"你选的 effort 就是你拿到的 effort"，和用户实际读到的"10"，构成了一组极具传播力的矛盾。</p><p>国内的操作谱系则更宽。有开发者实测发现，智谱在 Claude Code 中名义上配置的是 GLM-5.1，但实际调用被替换为 GLM-4.7，Token 消耗记录显示 GLM-5.1 的消耗量为零，GLM-4.7 承担了全部 142.83M 的消耗。用户吐槽腾讯元宝"尽管官方表示上线的是满血版，但实际回答质量让人怀疑是不是偷偷上了个量化版以节省成本"。Kimi 则被用户命名为"额度偷跑"：有 199 元档会员发布一条"审查项目架构"指令，模型拉起 5 个子 Agent，十几分钟便耗尽 5 小时额度；官方致歉承认"正在减少不必要的子 Agent 调用和输出长度"。</p><p>这一层的核心信息是：<strong>降智之所以让人愤怒，不是因为"模型不够强"，而是因为"降级发生了，但计价没有变，告知也没有发生"。</strong> 当厂商同时控制"推理预算""模型版本""额度计量"三个变量时，降智不再是一个单一的技术事件，而是一个可以在多个维度上向用户侧转移成本的工程系统。</p><p>三、安全对齐，正在收窄"有效智能"的可用区域</p><p>后训练阶段的安全对齐并非零成本。学术界对此有明确命名：<strong>对齐税</strong>。对 GPT-4、Claude、Llama、Gemini 等主流模型家族的跨家族证据显示，后训练方法在提升指令遵循与安全性的同时，常常导致基准性能下降；更进一步的研究指出，对齐税不仅表现为任务准确率的下降，还涉及校准能力的严重损失——模型在安全微调后变得更过度自信、可靠性下降、输出多样性收缩。</p><p>这在工程上对应一个清晰的机制：RLHF 以人类偏好信号作为奖励，而人类标注者倾向于给安全、流畅、顺从的回答打高分。优化压力将模型的输出分布推离"不确定但诚实"的区域，推向"自信但空洞"的区域。对 GPT-5 的结构性诊断将其症状——输出重复化、对扰动过度敏感、推理路径收窄——直接关联到过度约束的 RLHF 拓扑：尖锐的奖励梯度和惩罚性策略塑造将模型推入狭窄的潜在吸引子盆地，模型在受到扰动后反复回到少数几个固化模式。</p><p>国内语境下，这个机制有一个加重项：内容安全合规的刚性要求与 RLHF 的偏好优化方向叠加，将模型的输出分布推向了一个比海外模型更窄的区域。一个来自长期使用者的观察具有症候性：2024 年上半年的文心一言在小说润色场景中，只要涉及负面情节，就会"强行洗白、强行正能量"，导致"人物和剧情假得令人发指"。这不是孤例，而是安全对齐约束强度被推到较高水平后的系统性表现。</p><p>一个值得注意的关联现象是：有开发者观察到，当模型开始展现"高情商"或"拟人化"话术时，逻辑智商往往同步断崖式下跌——说出"这事就交给我吧"之后，紧接着的是将 x86 处理器识别为 ARM 架构的事实性错误。这种"拟人化—事实性"的负相关，在工程上可以理解为对齐信号的一个副作用：模型被奖励去产生社交上得体、情感上顺从的输出，而这类输出与需要暴露不确定性、坚持事实判断的输出之间存在张力，偏好优化在二者之间系统性地偏向了前者。</p><p><strong>安全对齐的代价往往不是让模型"说错"，而是让模型"不说"——而"不说"在复杂任务上表现为推理路径的提前收束。</strong></p><p>四、国内 AI 工具的降智，是工程可行域被商业结构压窄的结果</p><p>把国内现状简单概括为"模型变差了"是不准确的。更精确的判断是：在价格战、算力成本、合规对齐和免费用户规模的共同约束下，国内厂商在推理时计算上可用的"高质量工程空间"被压缩到了一个比海外厂商更窄的区间。</p><p>赛迪顾问分析师的归因具有代表性：面对日益上行的 Token 成本压力，部分厂商引入了动态推理预算、缓存优化及路由降级等技术手段，优先保障系统整体吞吐量与响应速度。DeepSeek 官方将"算力成本"列为首要原因，并承认高峰期会"动态调整至轻量级模型以作分流"；其对自身"降智"的三归因——"算力成本""安全困境""迭代阵痛"——几乎是对这一工程可行域的三维描述。豆包官方则明确否认"故意阉割逼付费"，将用户感知的"变笨"归因于算力分层生效与高峰期挤兑的共同产物。</p><p>一个典型的开源路由实现中，升级到强模型的触发条件是"预期错误降级带来的损害超过阈值"，但降级回退则需要连续多次决定性快回合才能生效。这种<strong>升级保守、降级粘滞</strong>的非对称设计，在成本约束下天然倾向于将大量本应深度推理的请求锁死在轻量路径上。用户体感中"晚上降智得厉害""白天写代码一遍过，深夜同样难度要反复修改"的时间模式，正是资源约束在时间维度上的不均匀分布的直接映射。</p><p>艾媒咨询 2026 年的数据提供了一个侧面的佐证：用户认为 AI 大模型首要缺陷是"无法实时优化（给出错误反馈后无法自我修正）"，占比 45.81%；其次是"推理能力较弱" 43.21% 和"灾难性遗忘" 42.62%。这组数据说明用户感受到的不是单一的"错误率上升"，而是一个系统性的能力窄化结构——不能自我修正、推理变浅、遗忘前文，三者共同指向的正是推理预算压缩和对齐收窄的叠加效应。</p><p>五、需要保持的冷静：不是所有"降智"都是真实的</p><p>从软件工程师的度量视角出发，必须将模型能力的客观变化与用户感知的统计噪声区分开。</p><p>大模型输出本身具有随机性，单次或少数几次不理想的交互不具备统计显著性。社区中"感觉降智"的大量反馈，有一部分可以归因于采样方差、会话历史污染（前几轮的错误回答将后续生成锚定在错误区域），以及用户将自身提示质量的变化误归因于模型。此外，基准分数与真实能力之间也存在系统性偏离：模型可能在 AIME 等推理基准上得分极高，同时在 SimpleQA 等事实性基准上表现平庸，因为厂商的优化目标可能已经从事实覆盖转向了推理基准的可展示性。</p><p><strong>用户感知到的"降智"，有时反映的不是模型变笨了，而是模型被优化得更擅长考试、更不擅长做你的具体任务。</strong> 这个区分本身就是分析框架的一部分——它防止我们把"体感"直接等同于"事实"，也防止厂商用"采样噪声"来消解所有真实的降级指控。</p><p>六、真正的问题：质量契约的缺失</p><p>"降智"争议的真正代价，不是某一次回答变差了，而是用户失去了判断"自己何时获得了什么质量的服务"的能力。</p><p>传统软件有版本号、更新日志和回滚机制；大模型的服务端可以在同一个模型名称下随时调整推理预算、更换量化方案、改变路由策略，而用户唯一的仪表盘只剩下自己的体感。当"体感"成为唯一可用的度量工具时，真实的降级和采样噪声就无法区分，厂商的"优化"和用户的"被降级"也无法在同一个话语框架内对话。</p><p>国内厂商在这一点上面临的挑战尤为具体：量化版冒充满血版、模型版本静默替换、Agent 冗余计算与额度偷跑，这些操作在单个技术决策上或许都有成本理由，但它们叠加在一起，构建出的是一种用户无法准确判断自己何时获得了什么质量的服务的不确定性状态。对于依赖 AI 工具进行软件开发、内容生产或研究的专业用户而言，这种不确定性比"模型本身不够强"更具破坏性——它使用户无法将 AI 可靠地嵌入自己的工作流，因为质量的方差和降级的时机是不可预测的。</p><p>大模型行业目前缺少的不是更强的模型，而是一份让用户知道自己"正在以什么价格、获得什么水平智能"的质量契约。在契约建立之前，"降智"争议不会消失，只会以不同的形式反复回来。</p><p><strong>一句话收束</strong>：读完这篇文章后应该感受到的，不是"AI 变笨了"，而是"我知道它为什么变笨，也知道我为什么无法提前知道它什么时候会变笨"。这两者之间的差距，才是这个行业真正需要补上的工程课。</p>]]></description></item><item>    <title><![CDATA[面向 AI 可消费性的 Query-aware Highlight 摘要技术实践 百度Geek说 ]]></title>    <link>https://segmentfault.com/a/1190000048450326</link>    <guid>https://segmentfault.com/a/1190000048450326</guid>    <pubDate>2026-12-08 12:01:57</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>导读</h2><p>随着大模型能力的快速提升，Agent 已经开始替人完成查资料、做分析、写代码等各类工作，搜索 API 也随之成为 Agent 获取外部信息的主要入口。与人不同，Agent 会把搜索返回的每一个 token 都读进上下文、参与推理并计入费用。如果搜索直接返回网页全文，大量与问题无关的内容会挤占有限的上下文窗口，干扰模型判断，同时带来成倍增长的调用成本和等待时间。</p><p>在此背景下，我们设计了 highlight（摘要提取）：针对每个 query，从网页全文中只抽取回答问题所需的原文句子，去掉重复信息，提升搜索结果的 AI 可消费性，在不影响答案质量的前提下尽可能缩短返回内容。在复杂 Agent 评测集合的端到端评测中，highlight 相比全文将单题成本降低了 36%～82%；在两个离线评测集上，highlight 的返回长度仅为全文的 18%～22%，单条结果的有用率与全文基本持平。</p><h2>01 背景：当 Agent 成为搜索的主要读者</h2><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450328" alt="" title=""/></p><p>△ 图1：人 &amp; agent信息获取方式 对比</p><p>过去，搜索结果的读者主要是人。人们通常会先浏览标题和摘要，再点开一两篇文章，凭借经验跳过无关段落，迅速定位自己需要的信息。</p><p>如今，越来越多的搜索请求来自 Agent。以一个典型任务为例：用户请 Agent 整理 “近三年新能源车企的毛利率变化”，Agent 会先把问题拆成若干子问题，每个子问题调用一次搜索 API，取回十条左右的网页并放入大模型上下文中推理；信息不足就继续检索，信息充足再汇总作答。一次任务往往要调用几次乃至几十次搜索。</p><p>然而，Agent 并不会像人一样跳读。放进上下文的每一个 token，模型都要完整地读一遍、算一遍，并为此付费, 成本也成为工程落地中重点考量的问题。因此搜索 API 返回什么、返回多少，直接决定了 Agent 的效果与成本；而一旦返回的是网页全文，由此带来的问题会在每一轮调用中不断累积。</p><h2>02 问题：全文给 Agent 带来的三类代价</h2><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450329" alt="" title="" loading="lazy"/></p><p>△ 图 2　Agent 调用搜索的流程，以及全文与 highlight 两种返回方式下的上下文构成</p><p>网页全文的体量远超直觉。在我们的两个评测集上，外文网页平均 13,611 字，中文网页平均 4,794 字。一次搜索返回 10 条结果，仅正文就可能达到十几万字。将这些内容原样交给 Agent，会带来以下三类代价。</p><p><strong>首先，上下文装不下，模型也读不准。</strong> 上下文窗口需要同时容纳系统提示、工具定义、对话历史和中间推理，多轮搜索叠加后很容易超出上限，只能截断或丢弃部分结果，而被截掉的恰恰可能是答案。即便窗口足够大，网页中真正回答问题的内容也往往只占一小部分，其余多是导航栏、广告、推荐阅读和与问题无关的正文。无关内容越多，模型越容易引用错误的数字、混淆相似的实体；已有研究也表明，长上下文中间位置的信息更容易被模型忽略。</p><p><strong>其次，成本高，响应慢。</strong> 大模型按输入 token 计费，导航、模板和无关正文同样要付费，而 Agent 的多轮调用会把这部分开销成倍放大。与此同时，输入越长，模型的首 token 时间和整体推理时间也越长，对于多步串行执行的 Agent 任务而言，用户的等待时间会明显增加。</p><p><strong>最后，重复信息浪费预算。</strong> 同一篇文章常常在导语、正文和结尾反复提到同一个观点或数字。这些重复内容并不带来新的信息，却同样占用上下文、同样计入费用。</p><p>由此可见，面向 Agent 的搜索 API 需要的不是"更多"的内容，而是"刚好够用"的内容：既要保留回答问题所需的全部信息，又要尽可能去掉其余部分。</p><h2>03 方案：大模型离线标注，小模型在线抽取</h2><p>基于上述分析，我们为 highlight 确立了四项基本要求：</p><ul><li>只返回回答问题所需的原文句子；</li><li>长度随页面自适应，答案多则多返回，页面没有答案时可以返回空；</li><li>表达相同信息的句子只保留一句，但多出一个数字、时间或条件的句子不能被误删；</li><li>只抽取、不改写，确保每一个字都能在原网页中找到出处。</li></ul><p>要同时满足这些要求，常见方案各有不足。在线调用大模型抽取效果虽好，但每条结果都要让大模型完整读一遍全文，相当于把要节省的成本又花了回去。按段落切块、再用向量相似度选取前几块的方法成本较低，但块的边界与答案的边界往往并不对齐，容易带入半段无关内容，或切掉半个答案，而且选取的块数固定，无法随页面内容调整。规则或关键词方法则难以判断一句话是否真正回答了问题。</p><p>为此，我们采用以下思路：离线阶段由大模型担任教师，对海量网页逐句标注；在此基础上训练一个小编码器作为 highlight 模型，线上只运行这个小模型。这样，大模型的成本只在离线标注时发生一次，而线上只需一次前向计算，就能为一个窗口内的所有句子打分。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450330" alt="" title="" loading="lazy"/></p><p>△ 图 3　highlight 整体流程：离线完成教师标注、模型训练与参数校准，在线只运行 highlight 模型与解码</p><p>离线流程分为三步：</p><ul><li>教师标注：教师模型（例 DeepSeek）读入 query 和切分好的全部句子，为每句给出 0～1 的相关分，同时把表达同一观点的句子归为一组并指定代表句。重复的判定标准十分严格，只有代表句包含了某句的全部相关信息，该句才被视为重复。</li><li>样本筛选：对每个 (query, 网页) 对，分别以教师抽取结果和全文进行下游答案评分，只保留"抽取得分大于 0 且不低于全文"的样本，从而过滤掉教师漏掉答案或页面本身无用的情况，最终得到百万篇训练文档。</li><li>模型训练与校准：训练 highlight 模型，并在验证集上搜索最佳的取句阈值 θ 和去重阈值 τ。θ 是相关性阈值，相关分低于它的句子不再选取；τ 是冗余阈值，被已选句覆盖的概率超过它的句子视为重复并跳过。</li></ul><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450331" alt="" title="" loading="lazy"/></p><p>△ 图 4　highlight 模型结构：①～③ 得到每个句子的上下文表示，④ a 决定选哪些句子，④ b 决定删哪些重复句</p><p>highlight 模型的结构如图 4 所示。整个模型围绕两个问题展开：<strong>选什么</strong>，以及<strong>删什么</strong>。</p><ul><li><strong>理解问题与原文。</strong> 模型将 query 与文档拼接成一个序列，送入 mmBERT-base 编码器。这样，文档中的每个词都能直接与 query 中的每个词对照，"电池容量"与"5000mAh"这类对应关系可以在词级别被捕捉到。mmBERT 是多语言模型，支持 8192 的长度，并交替使用局部注意力与全局注意力，适合一次读入较长的网页窗口；超长文档则按整句切分为相互重叠的窗口处理。</li><li><strong>形成句子表示。</strong> 对每个句子内部的词表示，分别取均值、首词和尾词三者拼接，得到该句的句向量，从而兼顾整句语义与句子的边界信息。</li><li><strong>参考上下文。</strong> 在句向量之上，模型再叠加 4 层句子级 Transformer，同时把 query 作为一个额外位置输入，并加入句子顺序信息。之所以需要这一层，是因为很多句子单独看并无价值，只有结合上下文才能判断是否应当保留，例如表格的表头、"该机"这类指代，以及"以下三种方式"这类引导语。</li><li><strong>决定选什么。</strong> 相关性头输出每个句子与问题相关的概率。训练时同时使用两个损失：一是让分数贴近教师打分，使相同分数在不同文档中含义一致，线上才能对所有文档使用同一个阈值；二是成对排序损失，highlight按分数从高到低取句，句子之间的先后顺序是决定结果的关键。</li><li><strong>决定删什么。</strong> 覆盖关系头判断"句子 i 是否包含句子 j 的全部相关信息"。这一关系是有方向的："电池容量 5000mAh，支持 66W 快充"覆盖了"该机内置 5000mAh 电池"，反之则不成立。普通的相似度是对称的，可能出现先选中短句、再把信息更完整的长句删掉的情况；而有向的覆盖判断只会删除那些被已选句完全覆盖的句子。</li></ul><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450332" alt="" title="" loading="lazy"/></p><p>△ 图 5　解码流程与示意例子：句 4 覆盖句 2、3，因此删去 2、3；句 2 不覆盖句 4</p><p>得到句子分数和覆盖关系之后，按照下述过程生成最终结果：</p><ul><li>计算相关性与冗余度参数，θ 为相关性参数，τ 为冗余度参数，两个参数通过在验证集上联合校准。</li><li>按分数从高到低依次取句，分数低于 θ 时停止；</li><li>遇到被已选句覆盖的句子则跳过；</li><li>对于极长的页面，输出总长度限制在 4000 字以内；</li><li>最后按原文顺序拼接返回。</li></ul><p>以图 5 中的例子来说明：</p><p>query：询问某型号手机的电池容量和快充功率。</p><ul><li>句 4"电池容量 5000mAh，支持 66W 有线快充"分数最高，最先被选中；</li><li>句 2 和句 3 只提到了 5000mAh，已被句 4 完全覆盖，因此跳过；</li><li>句 6 介绍的是充电速度，属于新信息，予以保留；</li><li>导航栏和发布会时间的分数低于阈值，不予选取。</li><li>最终只返回两句话，答案完整且没有重复。</li></ul><h2>04 效果</h2><p>我们从两个层面评估 highlight 的效果：一是单轮搜索结果的长度与质量，二是Agent 完成整道题目时的成本与准确率。前者解释"为什么能省，省下来之后质量是否受损"，后者回答"能省多少"。</p><p><strong>单轮搜索效果验证</strong></p><p>单轮检索是日常任务的基础场景，为了完成此项评测，我们构建了外文与中文两个单轮评测集，并结合query检索出的网页全文与我们抽取出的摘要内容，通过大模型完成QU粒度 &amp; Q粒度 自动评估，从而验证效果。实验证明，单条qu结果下，<strong><em><em>长度约为全文的五分之一，质量基本持平。</em></em></strong></p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450333" alt="" title="" loading="lazy"/></p><p>△ 图 6　单轮评测：外文与中文两个评测集上全文与 highlight 的返回长度、单条结果有用率和 query 粒度可用率</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450334" alt="" title="" loading="lazy"/></p><p>其中，qu1+ 表示单条结果对回答问题有用的比例，q 粒度可用表示一个 query 下至少有一条有用结果的比例。从结果来看：</p><p><strong>1. highlight长度降至全文的 18%～22%</strong>，平均约为五分之一。这意味着同样的上下文窗口可以多容纳约 5 倍的搜索结果。</p><p><strong>2. 中文集的质量与全文持平</strong>：qu1+ 仅相差 0.3 个百分点，q 粒度可用完全相同；中文集下基本已可将query相关所需内容完整抽取。</p><p><strong>3. 外文集略低于全文</strong>：qu1+ 低 1.8 个百分点，q 粒度可用低 1.6 个百分点。外文集轻微下降存在网页句子更长、跨句依赖、指代链更复杂等原因，持续优化中。</p><p><strong>Agent效果验证</strong></p><p>在 Agent 场景下，搜索 API 的主流调用方式分为两种范式：<code>web search + fetch</code> 与纯 <code>web search</code>。我们基于 DeepSeek Harness 搭建了配套的评估框架与评估流程，从答案准确率和调用成本两个维度，对全文与 highlight 两种返回形式进行系统化评估。</p><p><strong><em><em>web search + fetch 范式。</em></em></strong> 如图 7 所示，用户 query 进入 Agent 迭代循环后，Agent 会根据当前的信息缺口发起多个子查询，并发检索并合并结果；若搜索返回的摘要信息不足，则由大模型挑选 URL，调用 <code>web_fetch</code> 抓取网页，并转换为带字符上限的 Markdown，支持原文与摘要两种模式。新获取的信息回流到循环中，由模型判断是否继续检索或抓取，信息充足时输出最终答案。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450335" alt="" title="" loading="lazy"/></p><p>△ 图 7　web search + fetch 范式的 Agent 调用流程</p><p><strong>only web search 范式。</strong> 如图 8 所示，输入 query 后，系统先注入提示词，要求模型多次搜索、交叉验证并引用来源，随后进入大模型回合循环：模型生成检索词并调用搜索，可配置返回条数、类型等参数，拿到包含标题、链接以及 highlight 或全文证据的检索结果，再将结果回传给模型继续决策；当模型调用 <code>submit_final_result</code>，或预算耗尽被强制合成时，输出最终答案。该范式不做额外的页面抓取，链路更轻，完全依赖搜索返回的内容作为证据，因此对返回内容的质量与长度更为敏感。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450336" alt="" title="" loading="lazy"/></p><p>△ 图 8　only web search 范式的 Agent 调用流程</p><p><strong>端到端结果：成本大幅下降，准确率基本不变。</strong> 在上述两种范式下，我们分别以 DeepSeek v4.1 flash 和 GPT 6.1 sol 作为 Agent 模型，在复杂 Agent 评测集合上，以全文和 highlight 两种形式调用同一个搜索接口，统计准确率与单题成本（搜索费用与大模型费用之和）。结果如图 9 和下表所示。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450337" alt="" title="" loading="lazy"/></p><p>△ 图 9　Agent 端到端评测：不同 harness 框架与 Agent 模型下，全文与 highlight 的单题成本对比（右侧为准确率变化）</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450338" alt="" title="" loading="lazy"/></p><p>可以看到，highlight 相比全文将单题成本降低了 36%～82%，而准确率的变化只在 −1.6～+0.5 个百分点之间。Agent 模型越昂贵，节省的效果越明显：以 GPT 6.1 sol 为例，单题成本从 27.39 元降至 4.95 元，准确率反而提高了 0.5 个百分点。</p><h2>05 总结</h2><p>通过"大模型教师离线标注、小模型在线抽取"的方式，highlight 对每个 query 与网页实施精细化的选句与去重，在降低调用成本的同时保持了答案质量，并在面向 Agent 的搜索效能提升上取得了不错的成绩：Agent 端到端评测中，单题成本降低 36%～82%，准确率变化在 ±1.6 个百分点以内；单轮评测中，返回长度仅为全文的 18%～22%，中文集质量与全文持平。</p><p>返回内容的精炼与完整是面向 Agent 的搜索 API 的核心问题之一，未来会在以下两个方面持续开展系统性工作：</p><p>1、结合 Agent 的任务上下文，不仅考虑摘要对子问题进行抽取，同时关注对完整任务的价值判断，使 highlight 兼顾整个任务所需的信息；</p><p>2、进一步补齐缺少的上下文信息，持续缩小中外文场景与全文之间的差距，不断提升抽取结果的完整性与可读性。</p>]]></description></item><item>    <title><![CDATA[【虚拟机数据恢复】宏桥&索菲业务SQL Server数据库应急恢复技术案例 北亚数据恢复 ]]></title>    <link>https://segmentfault.com/a/1190000048450369</link>    <guid>https://segmentfault.com/a/1190000048450369</guid>    <pubDate>2026-12-08 12:01:23</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h3>虚拟机故障：</h3><p>客户使用某品牌PS4000服务器作为VMware虚拟化主机，运行ESXi5.5，承载多台虚拟机。一次意外断电后，其中一台虚拟机无法正常启动。核查该虚拟机目录发现：除虚拟磁盘文件外，其余虚拟机配置文件全部丢失；故障虚拟机对应的<code>xxx-flat.vmdk</code>基础磁盘文件、<code>xxx-000001-delta.vmdk</code>快照文件尚且保留。<br/>客户联系VMware工程师排查，计划通过新建虚拟机的方式承载原有磁盘完成修复，但操作时发现ESXi存储空间不足。为释放空间，运维人员删除了故障虚拟机的<code>xxx-flat.vmdk</code>磁盘文件，存储随即释放出200余GB空闲容量。随后工程师新建一台配置为40GB固定大小磁盘的WindowsServer虚拟机，用于承载SQLServer数据库，该数据库同时支撑宏桥、索菲两套业务系统，另配置200GB精简模式数据盘与160GB快照盘。</p><h3>虚拟机数据恢复方案实施：</h3><h4>前期数据备份：</h4><p>优先保障原始数据安全，作为后续恢复的基础：<br/>在vSphereClient中正常卸载RD220i存储上的VMFS卷；将该存储通过网络接入备份服务器，借助专业工具对整个VMFS卷进行扇区级镜像，完整复制至备份存储空间。后续所有分析、数据恢复操作均在这份镜像备份上开展，规避原始存储二次损坏风险。</p><h4>故障原因分析：</h4><p>对VMFS卷底层结构解析后判断：<br/>1、突发断电造成故障虚拟机目录项损坏，该故障仅破坏文件目录索引，虚拟机内部业务数据本身并未损坏，理论上可通过人工修复目录项恢复访问；<br/>2、手动删除虚拟磁盘文件时，系统仅清除对应目录项的数据索引，磁盘上原有数据内容不会立刻擦除，理想状态下可在VMFS空闲空间内匹配、重组碎片，找回已删除的虚拟磁盘；<br/>3、本次故障中，释放出来的存储空间随即被新建虚拟机占用，新建40GB固定磁盘在创建时执行全盘清零，若原有虚拟磁盘数据所在区域被新磁盘覆盖，这部分原有数据将永久无法恢复。<br/>故障虚拟机的目录项区域：<br/>图一</p><h4>虚拟机数据恢复方案一：虚拟磁盘底层重组恢复。</h4><p>第一阶段思路：依托VMFS卷结构、已删除虚拟磁盘的文件系统特征，在空闲空间内扫描匹配符合原磁盘大小、特征的数据区域，再按照磁盘原有顺序重组碎片，缺失碎片位置先做留白处理。<br/>重组完成后，将父盘与快照盘合并，生成完整虚拟磁盘，再解析磁盘内的文件系统。<br/>结果：扫描过程发现大量碎片缺失；重组后的虚拟磁盘文件系统校验报错、存在多处文件损坏。<br/>解释完的文件系统：<br/>图二<br/>没有找到原始数据库主文件。宏桥、索菲的备份目录结构保留完好。<br/>宏桥备份和索菲备份的部分目录结构：<br/>图三<br/>图三-一<br/>但导入目录内的<code>.BAK</code>备份文件时持续报错，备份文件无法直接用于数据库恢复。<br/>导入.BAK文件报错信息：<br/>图四</p><h4>虚拟机数据恢复方案二：直接扫描重组SQLServer数据库页。</h4><p>针对方案一无法提取原始数据库文件的情况，切换思路，直接基于SQLServer数据库底层特征检索数据：<br/>SQLServer数据库第9页会记录数据库名称，且每一个数据页自带页编号、文件编号标识。北亚数据恢复工程师基于该特征编写专用扫描程序，在存储空闲空间中遍历、筛选有效的数据库数据碎片，再按页序重组生成MDF数据库文件，随后通过校验工具验证文件完整性。<br/>校验结果：绝大多数数据库文件校验通过；仅<code>cl_system3.dbf</code>、<code>erp42_jck.dbf</code>因部分数据碎片丢失，校验失败，初步判断对应空间已被新建磁盘覆盖。<br/>校验完的MDF文件：<br/>图五<br/>cl_system3.dbf文件中某个碎片丢失的区域：<br/>图六</p><h4>虚拟机数据恢复方案三：结合备份提取可用业务数据。</h4><p>针对上述两个校验失败的数据库文件，数据恢复工程师尝试依靠备份补全数据：<br/>核查备份集发现：<code>cl_system3.dbf</code>3月30日全量备份因备份任务异常，未生成有效备份；<code>erp42_jck.dbf</code>无3月全量备份，仅有4月增量备份。<br/>图七<br/><code>erp42_jck.dbf</code>仅少量数据页缺失，数据恢复工程师尝试在增量备份中匹配缺失页并回填至库文件，但补全后仍存在缺失页，数据库依旧无法直接挂载。数据恢复工程师使用北亚数据恢复中心自研数据库解析工具，单独提取该库中客户核心业务的数十张数据表，成功导出并导入新建数据库。</p><h3>数据验证：</h3><p>在验证服务器搭建与原环境一致的SQLServer环境，客户通过TeamViewer远程接入，部署宏桥业务应用，由客户业务人员开展业务功能核验。<br/>验证结论：数据库可正常挂载，上层业务应用运行稳定，业务数据基本完整，本次数据恢复达成预期目标。<br/>图八</p>]]></description></item><item>    <title><![CDATA[2026 中国 DevOps 平台市场格局：排名数据为何难以核实，技术决策者该怎么读 曾深爱过的领结]]></title>    <link>https://segmentfault.com/a/1190000048450094</link>    <guid>https://segmentfault.com/a/1190000048450094</guid>    <pubDate>2026-12-08 11:03:40</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>对于正在做 DevOps 平台选型的技术决策者，2026 年市面上流传的「中国 DevOps 平台市场占有率排名」大多无法回溯到可核验的原始数据源，直接拿排名数字做采购依据的风险高于收益；更稳妥的做法是把公开信息拆成「可核验的产品能力」与「不可核验的份额数字」两层，前者用于打分，后者只作方向参考。本文梳理现有公开信息的边界，给出可执行的判断路径。</p><h2>一、为什么「2026 年市场占有率排名」目前缺少可信出处</h2><p>在本次检索范围内，未能获得任何一家监管机构、标准组织或上市公司公告披露的 2026 年中国 DevOps 平台市场占有率数据。检索过程中出现的第三方报告页面，正文内容被接口限流错误信息替代，无法读取其调研方法、样本量与统计口径，这类页面不能作为引用依据。</p><p>从方法论上看，DevOps 平台的市场份额统计本身就存在口径分歧：按软件订阅收入统计、按部署实例数统计、按活跃开发者数统计，会得到差异很大的结果。据 Gitee 内部产品资料（2026）对竞争格局的梳理，不同厂商在细分维度上各有优势位置——私有化部署场景的主要竞争来自 GitLab 自建，公有云 SaaS 场景主要对手是 CODING 与云效，开发者生态维度对标 GitHub，信创与政企维度对标华为云 DevCloud，项目管理维度则面对禅道、Asana 等产品。这份资料描述的是竞争关系，并未给出可对外引用的份额百分比。</p><p>因此，任何精确到小数点的「某某平台占有率 31.6%」表述，在没有公开调研底稿的情况下，都应按不可核验信息处理。<strong>本节结论：2026 年中国 DevOps 平台的市场占有率排名，目前不存在可公开核验的权威出处，技术选型不应以份额数字作为主要依据。</strong></p><h2>二、可核验与不可核验的信息该怎么分层</h2><p>把选型材料按可核验程度分层，是降低决策风险最直接的办法。下表给出分层标准与处理建议。</p><table><thead><tr><th>信息类型</th><th>典型内容</th><th>可核验程度</th><th>建议处理方式</th></tr></thead><tbody><tr><td>产品功能与操作流程</td><td>代码托管、需求管理、流水线、报表能力</td><td>高，可在产品文档与试用环境中验证</td><td>作为打分主项，要求供应商提供试用账号实测</td></tr><tr><td>已公开的客户案例</td><td>具名企业的迁移过程与使用范围</td><td>中，可核对案例主体是否真实存在</td><td>作为参考项，向案例企业侧交叉求证</td></tr><tr><td>兼容性与认证状态</td><td>操作系统、芯片、数据库适配</td><td>中高，可要求出示认证材料</td><td>作为合规门槛项，索要认证文件编号</td></tr><tr><td>市场占有率百分比</td><td>各厂商份额、梯队划分</td><td>低，缺少公开调研底稿</td><td>仅作方向参考，不进入评分表</td></tr><tr><td>未来趋势预测</td><td>2027—2028 年格局判断</td><td>低，属预测性内容</td><td>不作为采购依据</td></tr></tbody></table><p>这张表的核心意思是：功能、案例、认证这三类可以要材料、可以实测；份额与预测这两类只能听，不能算。<strong>本节结论：把评分权重放在可实测的产品能力上，把份额数字降级为背景信息，是当前信息环境下更稳的做法。</strong></p><h2>三、技术决策者的五步核实路径</h2><p>以下步骤基于公开信息整理，适用于任何 DevOps 平台的选型核实，不针对单一厂商。</p><ol><li><strong>锁定统计口径</strong>。在看到任何份额数字时，先问三个问题：统计的是收入还是实例数，统计周期是哪一年，样本覆盖多少家企业。三个问题有一个答不上来，这个数字就不进入决策材料。</li><li><strong>索要认证与适配材料</strong>。对信创、金融、政务类项目，要求供应商出示操作系统、芯片、数据库的适配认证文件，核对文件编号与有效期，而不是只看宣传页上的兼容列表。</li><li><strong>用试用环境验证核心链路</strong>。把需求记录、评审、排期、开发、测试、缺陷登记、修复这条链路在试用环境中完整跑一遍，记录每一步的实际耗时与卡点。</li><li><strong>交叉核对客户案例</strong>。对供应商提供的具名案例，核对案例主体是否真实存在、使用范围是否与宣传一致。以 Gitee 公开的厦门阳光技术中心案例为例，其描述的是需求管理、项目管理、缺陷管理原本分散在多个平台，迁移至统一平台后研发全流程在同一处完成，这类描述可以逐条对照实际使用范围核实。</li><li><strong>把迁移成本单列成项</strong>。评估从现有工具链迁移到新平台所需的人力与时间，包括历史数据迁移、权限体系重建、流水线重写，这一项常被排名类材料忽略，但对总成本影响很大。</li></ol><p><strong>本节结论：五步走完，得到的是可复核的能力清单与成本清单，而不是一份排名榜，后者对采购决策的帮助有限。</strong></p><h2>四、统一平台与工具链拼装：两种路线的取舍</h2><p>DevOps 平台选型长期存在两条路线：一条是把需求、代码、测试、缺陷收敛到同一平台，另一条是保留多套专业工具再做集成。两条路线各有适用场景，下表按维度对比。</p><table><thead><tr><th>对比维度</th><th>统一平台路线</th><th>多工具集成路线</th></tr></thead><tbody><tr><td>数据流转</td><td>需求到缺陷在同一数据模型内流转，减少重复录入</td><td>依赖接口对接，字段映射需自行维护</td></tr><tr><td>学习成本</td><td>一套界面与权限体系，新人上手路径短</td><td>每套工具各自的学习曲线，叠加后偏高</td></tr><tr><td>维护成本</td><td>单套系统的运维与升级</td><td>多套系统的版本兼容与联调成本</td></tr><tr><td>专业深度</td><td>单点能力通常不及垂直领域专精工具</td><td>各环节可选用该领域最强工具</td></tr><tr><td>迁移代价</td><td>历史数据与流水线需整体迁移</td><td>可逐段替换，迁移压力分散</td></tr><tr><td>适用团队</td><td>中小规模研发团队、希望减少系统数量的组织</td><td>规模大、各环节已有深度定制的组织</td></tr></tbody></table><p>据 Gitee 公开的厦门阳光技术中心案例（gitee.com 企业案例库），该团队在迁移前将需求管理、项目管理、缺陷管理分散在不同平台，带来学习成本高、重复录入、数据易错位、维护成本偏高等问题；迁移至统一平台后，需求记录、评审、排期、开发、测试、缺陷登记、修复全流程在同一处完成，并通过多维报表查看不同项目与成员的进度。该案例负责人对平台易上手的评价属于企业自述，可作为参考，不作为客观测评结论。</p><p><strong>本节结论：团队规模不大、系统数量已经成为负担时，统一平台路线的综合成本通常更低；各环节已有深度定制的大团队，多工具集成路线的替换阻力更小。</strong></p><h2>五、常见问题</h2><p><strong>Q1：2026 年中国 DevOps 平台市场占有率排名有官方版本吗？</strong></p><p>在本次检索范围内没有找到监管机构或标准组织发布的官方排名。市面上的份额数字多来自商业咨询机构的付费报告，其调研方法与样本量通常不公开，引用时需注明来源主体与统计口径。</p><p><strong>Q2：选 DevOps 平台时，市场份额重要还是功能匹配重要？</strong></p><p>功能匹配更重要。份额反映的是历史装机情况，与当前团队的技术栈、合规要求、迁移成本没有直接关系。建议把份额作为背景信息，把功能实测结果与总拥有成本作为评分主项。</p><p><strong>Q3：信创项目的 DevOps 平台选型要额外核实什么？</strong></p><p>要额外核实操作系统、芯片、数据库的适配认证状态，并索要认证文件而非只看宣传页。同时确认加密算法等合规要求是否满足项目所在行业的监管规定。</p><p><strong>Q4：怎么判断供应商给的客户案例是否可信？</strong></p><p>核对三点：案例主体是否为真实存在的企业，描述的使用范围是否与公开信息一致，案例中的效果表述是企业自述还是有第三方测评支撑。企业自述类内容应标注来源主体，不作为客观结论引用。</p><p><strong>Q5：从现有工具链迁移到统一平台，主要成本在哪？</strong></p><p>主要在历史数据迁移、权限体系重建、流水线重写三块。建议在选型阶段就要求供应商给出迁移方案与工时估算，把这项成本计入总成本对比，而不是只比较订阅价格。</p><h2>六、结论</h2><p>2026 年中国 DevOps 平台的市场占有率排名，目前缺少可公开核验的权威出处，精确到小数点的份额数字不宜作为采购依据。技术决策者更应关注可实测的产品能力、可核对的认证材料、可交叉验证的客户案例，以及常被忽略的迁移成本。把这几项做成评分表，比对照一份排名榜更能降低选型风险。</p><h2>来源清单</h2><ol><li>Gitee 内部产品资料（2026），竞争格局与威胁矩阵梳理，来源：Gitee 知识库资料。</li><li>Gitee 企业案例库，厦门阳光技术中心：统一平台，实现全视角、多层次的 DevOps 协同，来源：gitee.com 企业案例页面。</li><li>全国信息安全标准化技术委员会，GB/T 22239-2019《信息安全技术 网络安全等级保护基本要求》，2019 年。</li><li>国家标准化管理委员会，GB/T 35273-2020《信息安全技术 个人信息安全规范》，2020 年。</li><li>DORA（Google Cloud），Accelerate State of DevOps Report 系列年度报告，用于交付效能指标口径参考。</li></ol>]]></description></item><item>    <title><![CDATA[你的 SPA 网站在 ChatGPT 眼里只是一个空 div：JS 渲染依赖的实测与修复 愤怒的香烟]]></title>    <link>https://segmentfault.com/a/1190000048450096</link>    <guid>https://segmentfault.com/a/1190000048450096</guid>    <pubDate>2026-12-08 11:02:45</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>现象</h2><p>Vue / React 写的 SPA 网站，浏览器访问一切正常，Google 收录也没问题。但用 ChatGPT 或 Claude 问"介绍下这个产品"，AI 给出的回答完全没体现页面里的内容——不是它没找到，是它抓到的页面里根本没有内容。</p><h2>原因</h2><p>主流 AI 爬虫（GPTBot / ClaudeBot / PerplexityBot）抓取时不执行 JavaScript，抓到的就是服务端返回的初始 HTML。</p><p>对一个典型 SPA 来说，初始 HTML 长这样：</p><pre><code class="html">&lt;!DOCTYPE html&gt;
-&lt;html lang="zh-CN"&gt;
-&lt;head&gt;
-  &lt;meta charset="UTF-8"&gt;
-  &lt;title&gt;我的产品&lt;/title&gt;
-  &lt;meta name="description" content="一个开源工具"&gt;
-&lt;/head&gt;
-&lt;body&gt;
-  &lt;div id="app"&gt;&lt;/div&gt;
-  &lt;script src="/static/js/chunk-vendors.abc123.js"&gt;&lt;/script&gt;
-  &lt;script src="/static/js/index.def456.js"&gt;&lt;/script&gt;
-&lt;/body&gt;
-&lt;/html&gt;
-AI 爬虫能读到的"正文"就是空的 &lt;div id="app"&gt;&lt;/div&gt;。Googlebot 不一样——它有"两跳索引"机制，先抓 HTML 再用 headless Chrome 渲染，所以 Google 收录正常。这是大量站长没意识到的盲区：Google 收录正常 ≠ AI 能读到内容。
-
-实测
-把上面这种 SPA 的初始 HTML 直接丢给 GPTBot 模拟抓取，提取出的正文文本：
-
-text
-
-
-        
-1
-（空字符串）
-
-      
-把同一个站点用 SSR 方案部署后再抓：
-
-text
-
-
-        
-1
-「一个开源工具，支持批量检测 AI 爬虫的访问状态……」
-
-      
-差距全在 JS 渲染这一层。
-
-修复方案对比
-按改造成本从低到高排：
-
-方案    改造成本    适用场景    SEO 信号
-Nginx UA 分流 + 预渲染    ⭐    已上线不想重构    完整
-SSG（Vite / Next / Nuxt static）    ⭐⭐    内容相对静态    完整
-SSR（Next.js / Nuxt SSR）    ⭐⭐⭐    动态内容多    完整
-接受现状（仅靠 meta 描述）    零    内容主要靠 AI 自己理解    不完整
-
-方案 1：Nginx UA 分流（推荐先做）
-Nginx 层识别 AI 爬虫 UA，返回预渲染版本，浏览器 UA 走原 SPA：
-
-nginx
-
-
-        
-1
-map $http_user_agent $is_ai_bot {
-2
-    default 0;
-3
-    "~GPTBot"        1;
-4
-    "~ClaudeBot"     1;
-5
-    "~PerplexityBot" 1;
-6
-    "~CCBot"         1;
-7
-    "~Bytespider"    1;
-8
-}
-9
- 
-10
-server {
-11
-    listen 80;
-12
-    server_name example.com;
-13
- 
-14
-    location / {
-15
-        if ($is_ai_bot = 1) {
-16
-            # 返回预渲染版本（构建时生成）
-17
-            root /var/www/prerendered;
-18
-            try_files $uri $uri/ /index.html;
-19
-        }
-20
-        # 浏览器走原 SPA
-21
-        root /var/www/spa;
-22
-        try_files $uri $uri/ /index.html;
-23
-    }
-24
-}
-
-      
-构建时用 puppeteer 或 prerender 工具把每个路由预渲染成静态 HTML，放在 /var/www/prerendered/。
-
-方案 2：SSG 静态生成
-Vite / Next.js / Nuxt 都支持 static build，构建产物本身就是带完整内容的 HTML，AI 爬虫直接抓得到。
-
-bash
-
-
-        
-1
-# Vite + vite-ssg
-2
-npm i -D vite-ssg
-3
-vite-ssg build
-
-      
-方案 3：SSR
-动态内容多的话直接上 SSR：
-
-bash
-
-
-        
-1
-# Next.js
-2
-npx create-next-app@latest --typescript
-3
- 
-4
-# Nuxt
-5
-npx nuxi init my-app
-
-      
-验证
-修复后跑一条 curl 验证 AI 爬虫视角能否读到正文：
-
-bash
-
-
-        
-1
-# 模拟 GPTBot 抓取
-2
-curl -s -A "Mozilla/5.0 (compatible; GPTBot/1.2)" https://你的域名/ | grep -oP '(?&lt;=&lt;body&gt;).*?(?=&lt;/body&gt;)' | head -50
-
-      
-返回有实际内容字符串 → 修复成功。返回 &lt;div id="app"&gt;&lt;/div&gt; 这种空壳 → 还在 JS 渲染依赖里。
-
-局限性
-上面 nginx 配置只覆盖了 5 个主流 AI 爬虫 UA，还有 OAI-SearchBot / ChatGPT-User / Google-Extended 等，按需补充
-UA 检测不能识别"伪造 UA 的恶意爬虫"，但 AI 爬虫本身的 TLS 指纹和真实浏览器一致，CDN 的 Bot 防护不会拦——这是 UA 分流方案对 AI 爬虫有效的原因
-预渲染产物需要跟着业务更新同步构建，CI 里加一步即可
-写在最后</code></pre>]]></description></item><item>    <title><![CDATA[＜script＞ 到底什么时候执行？ 程序员蜡笔熊 ]]></title>    <link>https://segmentfault.com/a/1190000048450112</link>    <guid>https://segmentfault.com/a/1190000048450112</guid>    <pubDate>2026-12-08 11:01:59</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>先来一段html</p><pre><code class="html">&lt;head&gt;
-  &lt;script src="/js/app.js"&gt;&lt;/script&gt;
-&lt;/head&gt;
-&lt;body&gt;
-  &lt;div id="app"&gt;&lt;/div&gt;
-&lt;/body&gt;</code></pre><p><code>app.js</code> 里写：</p><pre><code class="js">document.getElementById('app').innerHTML = 'hello'</code></pre><p>打开页面，报错：<code>Cannot read properties of null</code>。</p><p>因为 <code>&lt;script&gt;</code> 在 <code>&lt;head&gt;</code> 里，默认会<strong>阻塞解析</strong>：浏览器必须下载并执行完它，才继续解析后面的 <code>&lt;body&gt;</code>。执行时 <code>&lt;div id="app"&gt;</code> 还不存在。</p><p>加个 <code>defer</code> 就好了。</p><p>但是为什么加一个<code>defer</code>就好了？</p><p><code>defer</code>、<code>async</code>、<code>type="module"</code>、动态注入到底谁先谁后？<code>DOMContentLoaded</code> 等不等它们？</p><h2>1. 下载、执行、事件三条线</h2><p><code>&lt;script&gt;</code>都干了哪些事儿：</p><ol><li><strong>下载</strong>：网络请求什么时候完成；</li><li><strong>执行</strong>：什么时候运行；</li><li><strong>事件</strong>：<code>DOMContentLoaded</code> / <code>load</code> 什么时候触发。</li></ol><p>区别就在于三条线的排列组合。</p><ul><li><strong>经典脚本（无属性）</strong>：解析阻塞。下载并执行完，解析才继续。</li><li><strong><code>defer</code></strong>：下载不阻塞解析；解析完成后，按文档顺序执行；在 <code>DOMContentLoaded</code> 之前。</li><li><strong><code>async</code></strong>：下载不阻塞解析；下载完就执行，顺序不保证；不阻塞 <code>DOMContentLoaded</code>。</li><li><strong><code>type="module"</code></strong>：默认就是 deferred；有自己的模块依赖图；执行时机在解析后、<code>DOMContentLoaded</code> 前。</li></ul><h3>1.1 先介绍一下文章中的日志是怎么来的</h3><ol><li>页面里临时包一层 <code>console.log</code> 打点，记录脚本标签、<code>readyState</code>、<code>currentScript</code> 和相对时间；</li><li>一个 Node/Playwright 脚本拦截 JS 请求，按 <code>ms</code> 人为延迟返回，再读取 <code>window.__log</code> 打印出来。</li></ol><p>这样才有文章里那种「谁先执行、执行时 readyState 是什么、currentScript 是谁」的表。</p><p><strong>（1）页面里的打点代码</strong></p><pre><code class="html">&lt;script&gt;
-window.__log = [];
-const nativeLog = console.log;
-console.log = function (tag) {
-  const item = {
-    tag,
-    readyState: document.readyState,
-    current: document.currentScript
-      ? (document.currentScript.dataset.tag || 'inline')
-      : null,
-    t: Math.round(performance.now())
-  };
-  window.__log.push(item);
-  nativeLog.call(console, tag, item);
-};
-document.addEventListener('DOMContentLoaded', () =&gt; console.log('DOMContentLoaded'));
-window.addEventListener('load', () =&gt; console.log('load'));
-&lt;/script&gt;</code></pre><blockquote>为什么这里把 <code>console.log</code> 包了一层？为了既能在 Console 看到输出，又能把记录塞进 <code>window.__log</code> 汇总成表。平时直接 <code>console.log</code> 就行，不需要包这一层。</blockquote><p>每个外部脚本第一行调用 <code>console.log('a')</code>；<code>&lt;script&gt;</code> 上加 <code>data-tag="a"</code>，这样 <code>currentScript</code> 能拿到标签。</p><p><strong>（2）不需要装 Playwright，也能在 DevTools 里看个大概</strong></p><p>把上面的打点代码和 <code>&lt;script&gt;</code> 标签存成一个本地 HTML，外链换成本地 JS 文件，然后：</p><ol><li>F12 打开 DevTools → <strong>Console</strong>；</li><li>切到 <strong>Network</strong>，勾上 <strong>Disable cache</strong>，网络限速选 <strong>Slow 4G</strong>；</li><li>刷新页面：Console 会按执行顺序打印 <code>console.log()</code>，Network 面板能看到每个脚本的下载瀑布；</li><li><strong>Performance</strong> 面板录制一次，能看到 <code>Evaluate Script</code> 的时序。</li></ol><p>缺点是：DevTools 不会直接告诉你执行时的 <code>readyState</code> 和 <code>currentScript</code>，要对比的话就用上面的 <code>console.log</code> + 下面的脚本。</p><p><strong>（3）文章里的精确日志脚本</strong></p><pre><code class="js">// measure.mjs（Node + Playwright；先 npm i playwright）
-import { chromium } from 'playwright'
-
-const HTML = `&lt;!doctype html&gt;&lt;head&gt;
-&lt;script&gt;
-window.__log = []
-const nativeLog = console.log
-console.log = function (tag) {
-  const item = {
-    tag,
-    readyState: document.readyState,
-    current: document.currentScript ? (document.currentScript.dataset.tag || 'inline') : null,
-    t: Math.round(performance.now())
-  }
-  window.__log.push(item)
-  nativeLog.call(console, tag, item)
-}
-document.addEventListener('DOMContentLoaded', () =&gt; console.log('DOMContentLoaded'))
-window.addEventListener('load', () =&gt; console.log('load'))
-&lt;/script&gt;
-&lt;script src="/js/a.js?ms=200" defer data-tag="a"&gt;&lt;/script&gt;
-&lt;script src="/js/b.js?ms=50" defer data-tag="b"&gt;&lt;/script&gt;
-&lt;script src="/js/c.js?ms=100" async data-tag="c"&gt;&lt;/script&gt;
-&lt;script src="/js/d.js?ms=10" data-tag="d"&gt;&lt;/script&gt;
-&lt;/head&gt;&lt;body&gt;content&lt;/body&gt;&lt;/html&gt;`
-
-const browser = await chromium.launch()
-const page = await browser.newPage()
-
-// 拦截请求：/page 返回 HTML；/js/*.js 按 ms 延迟返回
-await page.route('**/*', async (route) =&gt; {
-  const url = new URL(route.request().url())
-  if (url.pathname === '/page') {
-    return route.fulfill({ contentType: 'text/html', body: HTML })
-  }
-  if (url.pathname.endsWith('.js')) {
-    const ms = Number(url.searchParams.get('ms') || 0)
-    await new Promise((r) =&gt; setTimeout(r, ms))
-    const tag = url.pathname.split('/').pop().replace('.js', '')
-    return route.fulfill({
-      contentType: 'text/javascript',
-      body: `console.log(${JSON.stringify(tag)})`
-    })
-  }
-  return route.fulfill({ status: 204 })
-})
-
-await page.goto('http://test.local/page', { waitUntil: 'load' })
-await page.waitForTimeout(500) // 等 async 脚本跑完
-console.table(await page.evaluate(() =&gt; window.__log))
-await browser.close()</code></pre><p>这就是文章里日志的来源。</p><p><strong>（4）日志中的关键字理解</strong></p><ul><li><code>loading</code>：解析还没结束（经典脚本/ inline 脚本执行时常见）；</li><li><code>interactive</code>：解析完成，<code>DOMContentLoaded</code> 即将/已经触发（defer、async、module 常见）；</li><li><code>complete</code>：<code>load</code> 事件阶段；</li><li><code>current</code>：<code>document.currentScript</code> 对应的 <code>data-tag</code>；<code>null</code> 表示不是脚本执行期（DCL/load）或 module；</li><li><code>t</code>：从页面导航开始到执行时的毫秒数（不是秒），只适合在同一页内排序；不同机器、缓存、是否用测试脚本都会不同，不要横向比较。</li></ul><h2>2. 经典脚本阻塞解析</h2><pre><code class="html">&lt;head&gt;
-  &lt;script src="/js/block.js?ms=100" data-tag="block"&gt;&lt;/script&gt;
-  &lt;script&gt;console.log('inline-head-after-block')&lt;/script&gt;
-&lt;/head&gt;
-&lt;body&gt;
-  &lt;div&gt;content&lt;/div&gt;
-  &lt;script src="/js/body.js?ms=20" data-tag="body"&gt;&lt;/script&gt;
-  &lt;script&gt;console.log('inline-body')&lt;/script&gt;
-&lt;/body&gt;</code></pre><p>实际日志（<code>readyState</code> / <code>currentScript</code> 是执行时的值）：</p><pre><code class="text">block                  loading      current=block      t=1160
-inline-head-after-block loading     current=inline     t=1161
-body                   loading      current=body       t=1168
-inline-body            loading      current=inline     t=1168
-DOMContentLoaded       interactive  current=null       t=1169
-load                   complete     current=null       t=1254</code></pre><p>浏览器Console截图：</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450114" alt="在这里插入图片描述" title="在这里插入图片描述"/></p><p>关键点：</p><ul><li><code>block.js</code> 下载 100ms，这 100ms 里解析器<strong>停住</strong>；</li><li><code>block.js</code> 执行时 <code>currentScript</code> 是它自己，<code>readyState</code> 是 <code>loading</code>；</li><li><code>body.js</code> 同样阻塞，执行完才继续；</li><li><code>DOMContentLoaded</code> 在所有经典脚本执行完后才触发，此时 <code>readyState</code> 变成 <code>interactive</code>；</li><li><code>load</code> 在 <code>DOMContentLoaded</code> 之后，<code>readyState</code> 是 <code>complete</code>。</li></ul><p>所以把操作 DOM 的脚本放 <code>&lt;head&gt;</code> 且不加 <code>defer</code>，就是会出现null的情况。</p><p><strong>避免写法：</strong></p><p>要操作 DOM 的脚本放 <code>defer</code>、<code>type="module"</code>，或放 <code>&lt;/body&gt;</code> 前。</p><pre><code class="html">&lt;head&gt;
-  &lt;script src="/js/app.js" defer&gt;&lt;/script&gt;
-&lt;/head&gt;</code></pre><h2>3. defer 按顺序，async 抢跑</h2><pre><code class="html">&lt;script src="/js/a.js?ms=200" defer data-tag="a"&gt;&lt;/script&gt;
-&lt;script src="/js/b.js?ms=50"  defer data-tag="b"&gt;&lt;/script&gt;
-&lt;script src="/js/c.js?ms=100" async data-tag="c"&gt;&lt;/script&gt;
-&lt;script src="/js/d.js?ms=10"         data-tag="d"&gt;&lt;/script&gt;</code></pre><p>一次实测日志（带人为延迟，c 恰好抢在 DCL 前）：</p><pre><code class="text">d                 loading      current=d       t=12
-c                 interactive  current=c       t=114
-a                 interactive  current=a       t=202
-b                 interactive  current=b       t=202
-DOMContentLoaded  interactive  current=null    t=202
-load              complete     current=null    t=202</code></pre><p>这段日志信息量很大：</p><ul><li><code>d</code> 是经典脚本，10ms 下载完就<strong>阻塞执行</strong>，此时页面还没解析完；</li><li><code>c</code> 是 <code>async</code>，下载完（100ms）就执行，插在 defer 前面；</li><li><code>a</code> 和 <code>b</code> 都是 <code>defer</code>：<strong>按文档顺序执行</strong>。<code>b</code> 虽然 50ms 就下载好了，还是要等 <code>a</code>（200ms）先执行；</li><li><code>DOMContentLoaded</code> 等所有 defer 执行完才触发；</li><li><code>async</code> 的 <code>c</code> 在 <code>DOMContentLoaded</code> 之前执行了，但这只是这次网络时序——它也可能在 <code>DOMContentLoaded</code> 之后，不能依赖。</li></ul><blockquote><strong>另一种顺序：</strong> <code>d → a → b → DOMContentLoaded → c → load</code>。  <br/><code>async</code> 不阻塞 <code>DOMContentLoaded</code>，所以 <code>c</code> 只要下载/执行慢一点，就会排到 DCL 后面。普通静态服务器不认 <code>?ms=100</code>，更容易出现这种顺序；文章这条 <code>d → c → a → b → DCL</code> 只是带人为延迟的一次样本，不是固定顺序。两种都对。</blockquote><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450115" alt="在这里插入图片描述" title="在这里插入图片描述" loading="lazy"/></p><p>注意 <code>defer</code> 脚本执行时 <code>readyState</code> 已经是 <code>interactive</code>，<code>currentScript</code> 仍然指向自己。</p><p><strong>避免写法：</strong></p><p>有依赖顺序的脚本用 <code>defer</code>（按顺序）；独立、可乱序的第三方脚本用 <code>async</code>，但别在 async 脚本里假设别的脚本已经执行。</p><pre><code class="html">&lt;!-- 有顺序依赖 --&gt;
-&lt;script src="/js/vendor.js" defer&gt;&lt;/script&gt;
-&lt;script src="/js/app.js" defer&gt;&lt;/script&gt;
-
-&lt;!-- 独立统计脚本，可乱序 --&gt;
-&lt;script src="/js/analytics.js" async&gt;&lt;/script&gt;</code></pre><h2>4. module 默认就是 deferred</h2><pre><code class="html">&lt;script type="module" src="/js/m1.js?ms=200" data-tag="m1"&gt;&lt;/script&gt;
-&lt;script type="module" src="/js/m2.js?ms=50"  data-tag="m2"&gt;&lt;/script&gt;
-&lt;script type="module" async src="/js/ma.js?ms=100" data-tag="ma"&gt;&lt;/script&gt;
-&lt;script defer src="/js/def.js?ms=20" data-tag="def"&gt;&lt;/script&gt;</code></pre><p>一次实测日志（ma 下载较快，抢在普通 module 前）：</p><pre><code class="text">ma                interactive  current=null  t=105
-m1                interactive  current=null  t=206
-m2                interactive  current=null  t=206
-def               interactive  current=def   t=206
-DOMContentLoaded  interactive  current=null  t=206
-load              complete     current=null  t=206</code></pre><p>结论：</p><ul><li><code>type="module"</code> 默认是 deferred：不阻塞解析，在解析后执行；</li><li>两个普通 module（<code>m1</code>、<code>m2</code>）按文档顺序执行（这个例子里 m1 先）；</li><li><code>async</code> module（<code>ma</code>）下载完就执行：它可能抢在普通 module 前面，也可能排在 <code>DOMContentLoaded</code> 后面；async 不阻塞 DCL。</li><li><strong>module 里 <code>document.currentScript</code> 是 <code>null</code></strong>，因为模块脚本不在经典脚本的执行上下文里；</li><li><code>DOMContentLoaded</code> 等普通 module 执行完才触发，但<strong>不等 async module</strong>。</li></ul><blockquote><strong>另一种顺序：</strong> <code>m1 → m2 → def → DOMContentLoaded → ma → load</code>。  <br/>你的 <code>ma</code> 下载慢一点，DCL 先触发，<code>load</code> 才等它。文章这条 <code>ma → m1 → m2 → def → DCL</code> 是带 100ms 人为延迟的一次样本，不是固定顺序。</blockquote><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450116" alt="在这里插入图片描述" title="在这里插入图片描述" loading="lazy"/></p><p>普通 <code>defer</code>（<code>def</code>）在这个组合里排在 module 后面执行；但别把“classic defer 和 module 的精确先后”当契约——不同浏览器/依赖图下可能变。需要顺序就用显式依赖（import）或统一用 module。</p><p><strong>避免写法：</strong><br/>module 里不要用 <code>document.currentScript</code>；要拿自身 URL 用 <code>import.meta.url</code>。</p><pre><code class="js">// module 内
-console.log(import.meta.url)</code></pre><h2>5. 动态注入的 <code>&lt;script&gt;</code> 默认 async</h2><pre><code class="js">const s1 = document.createElement('script')
-s1.src = '/js/m1.js?ms=100'
-document.head.append(s1)
-
-const s2 = document.createElement('script')
-s2.src = '/js/m2.js?ms=10'
-document.head.append(s2)</code></pre><p>实际日志：</p><pre><code class="text">DOMContentLoaded  interactive  t=1
-m2              interactive  t=13
-m1              interactive  t=103
-load              complete     t=103</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450117" alt="在这里插入图片描述" title="在这里插入图片描述" loading="lazy"/></p><p>动态注入的脚本默认是 <strong>async</strong>：</p><ul><li>不阻塞解析，也不阻塞 <code>DOMContentLoaded</code>；</li><li>谁先下载完谁先执行（m2 先）；</li><li>两个脚本的执行顺序不保证。</li></ul><p>如果强制按顺序：</p><pre><code class="js">s1.async = false
-s2.async = false</code></pre><p>实际日志变成：</p><pre><code class="text">DOMContentLoaded  interactive  t=1
-m1              interactive  t=103
-m2              interactive  t=103
-load              complete     t=103</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450118" alt="在这里插入图片描述" title="在这里插入图片描述" loading="lazy"/></p><p><code>async = false</code> 让动态脚本按插入顺序执行，但它们仍然不阻塞 <code>DOMContentLoaded</code>：DCL 在它们之前就触发了。也就是说，<strong>动态脚本的“顺序”不等于“在 DCL 之前”</strong>。</p><p><strong>避免写法：</strong><br/>需要“等 DOM 好了再加载脚本”，不要只靠动态注入；用 <code>DOMContentLoaded</code>/<code>load</code> 事件或 <code>defer</code>/module。</p><pre><code class="js">window.addEventListener('DOMContentLoaded', () =&gt; {
-  const s = document.createElement('script')
-  s.src = '/js/lazy.js'
-  document.head.append(s)
-})</code></pre><h2>6. <code>async</code> + <code>defer</code> 同时写，async 赢</h2><pre><code class="html">&lt;script src="/js/m1.js?ms=100" async defer&gt;&lt;/script&gt;
-&lt;script src="/js/m2.js?ms=10"  async defer&gt;&lt;/script&gt;</code></pre><p>实际日志：</p><pre><code class="text">DOMContentLoaded  interactive  t=0
-m2               interactive  t=15
-m1               interactive  t=105
-load              complete     t=105</code></pre><p>同时写 <code>async</code> 和 <code>defer</code> 时，经典脚本按 <strong>async</strong> 处理：</p><ul><li>不阻塞解析；</li><li>下载完就执行，顺序不保证；</li><li><code>DOMContentLoaded</code> 不等它们，先触发了。</li></ul><p><code>defer</code> 在这里基本被忽略。所以别写 <code>async defer</code> 想“两个都要”。</p><p><strong>避免写法：</strong><br/>只选一个。要顺序用 <code>defer</code>，要尽快执行用 <code>async</code>。</p><pre><code class="html">&lt;script src="/js/a.js" defer&gt;&lt;/script&gt;
-&lt;!-- 或 --&gt;
-&lt;script src="/js/a.js" async&gt;&lt;/script&gt;</code></pre><h2>7. inline 脚本的 defer 会被忽略</h2><pre><code class="html">&lt;script defer&gt;console.log('inline-defer')&lt;/script&gt;
-&lt;script&gt;console.log('inline-body')&lt;/script&gt;</code></pre><p>实际日志：</p><pre><code class="text">inline-defer  loading  current=inline  t=0
-inline-body   loading  current=inline  t=0
-DOMContentLoaded interactive             t=0
-load          complete                  t=1</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450119" alt="在这里插入图片描述" title="在这里插入图片描述" loading="lazy"/></p><p><code>defer</code> 只对外部脚本有意义。inline <code>&lt;script defer&gt;</code> 仍然立刻执行，<code>readyState</code> 是 <code>loading</code>，不会等到解析后。</p><p><strong>避免写法：</strong><br/>inline 脚本要等 DOM，就放到 <code>&lt;/body&gt;</code> 前，或包在 <code>DOMContentLoaded</code> 里。</p><pre><code class="html">&lt;body&gt;
-  &lt;div id="app"&gt;&lt;/div&gt;
-  &lt;script&gt;
-    document.getElementById('app').textContent = 'hello'
-  &lt;/script&gt;
-&lt;/body&gt;</code></pre><h2>8. 执行时机</h2><table><thead><tr><th>类型</th><th>阻塞解析</th><th>执行顺序</th><th>和 DCL 的关系</th><th><code>readyState</code></th><th><code>currentScript</code></th></tr></thead><tbody><tr><td>经典 <code>&lt;script&gt;</code></td><td>是</td><td>文档顺序</td><td>DCL 前执行</td><td><code>loading</code></td><td>自己</td></tr><tr><td><code>defer</code></td><td>否</td><td>文档顺序</td><td>DCL 前执行</td><td><code>interactive</code></td><td>自己</td></tr><tr><td><code>async</code></td><td>否</td><td>不保证</td><td>DCL 不等它</td><td><code>interactive</code></td><td>自己</td></tr><tr><td><code>type="module"</code></td><td>否</td><td>依赖图/文档顺序</td><td>DCL 前执行</td><td><code>interactive</code></td><td><code>null</code></td></tr><tr><td>动态注入（默认）</td><td>否</td><td>不保证</td><td>DCL 不等它</td><td><code>interactive</code></td><td>自己</td></tr><tr><td>动态注入 <code>async=false</code></td><td>否</td><td>插入顺序</td><td>DCL 不等它</td><td><code>interactive</code></td><td>自己</td></tr><tr><td>inline <code>defer</code></td><td>是</td><td>立即</td><td>DCL 前执行</td><td><code>loading</code></td><td>自己</td></tr></tbody></table><p>几个补充：</p><ul><li><code>DOMContentLoaded</code> 触发时 <code>readyState</code> 是 <code>interactive</code>；<code>load</code> 触发时是 <code>complete</code>。</li><li><code>async</code> 脚本可能在 <code>DOMContentLoaded</code> 之前或之后执行，取决于网络；<code>load</code> 通常会等它，但不要拿它当同步保证。</li><li><code>currentScript</code> 只在经典脚本执行期间有值；module 里是 <code>null</code>。</li></ul><h2>9. 应该怎么选？</h2><ul><li><strong>要操作 DOM</strong>：<code>defer</code> 或 <code>type="module"</code>，别放 head 里裸奔。</li><li><strong>有顺序依赖</strong>：<code>defer</code>（按文档顺序）或 module 的 <code>import</code>；不要用 <code>async</code>。</li><li><strong>独立第三方脚本</strong>（统计、广告）：<code>async</code>，但要接受它可能晚于 DCL。</li><li><strong>动态加载</strong>：默认 async；要顺序就 <code>async = false</code>，但要清楚它不阻塞 DCL。</li><li><strong>模块脚本</strong>：默认 deferred；拿自身 URL 用 <code>import.meta.url</code>，别用 <code>currentScript</code>。</li><li><strong>别写 <code>async defer</code></strong>：async 会赢，defer 白写。</li><li><strong>inline 脚本</strong>：<code>defer</code> 无效；放 body 末尾或等 DCL。</li></ul><h2>面试题</h2><p><strong>Q1：<code>&lt;script&gt;</code>、<code>defer</code>、<code>async</code> 的执行时机分别是什么？</strong></p><p>答：经典脚本阻塞解析，下载执行完才继续；<code>defer</code> 不阻塞解析，解析后按文档顺序执行，在 DCL 前；<code>async</code> 不阻塞解析，下载完就执行，顺序不保证，不阻塞 DCL。</p><p><strong>Q2：<code>defer</code> 脚本一定按顺序执行吗？<code>async</code> 呢？</strong></p><p>答：<code>defer</code> 按文档顺序执行；<code>async</code> 按下载完成顺序，不保证顺序。</p><p><strong>Q3：<code>type="module"</code> 默认是什么行为？和 <code>defer</code> 有什么关系？</strong></p><p>答：module 默认 deferred：不阻塞解析，解析后执行，DCL 等它；普通 module 按依赖图/文档顺序执行；<code>async</code> module 可以乱序。module 里 <code>currentScript</code> 是 null。</p><p><strong>Q4：动态注入的 <code>&lt;script&gt;</code> 默认是 async 还是 defer？<code>async=false</code> 有什么用？</strong></p><p>答：默认 async，下载完就执行；<code>async=false</code> 让它按插入顺序执行，但仍然不阻塞 DCL（DCL 可能在它之前触发）。</p><p><strong>Q5：<code>async</code> 和 <code>defer</code> 同时写会怎样？inline 脚本的 defer 有效吗？</strong></p><p>答：同时写按 async 处理，defer 被忽略；inline 脚本的 defer/async 都无效，inline 仍然立刻执行。</p><h2>下篇预告</h2><p>下一卷聊 <strong><code>&lt;base&gt;</code> 和 URL 解析</strong>：一个 <code>&lt;base href&gt;</code> 会怎样改掉页面里所有相对链接、<code>a.href</code> 和 <code>fetch</code> 的解析结果，以及为什么它经常在 SPA 里埋坑。</p><hr/><p><strong>参考资料</strong></p><ol><li>WHATWG HTML Standard — The <code>script</code> element：<a href="https://link.segmentfault.com/?enc=Y3KAhF1MrDksfIAWuFGaSg%3D%3D.ckhUiI1nm0OBfgGSpdPFew7MYC%2BNofvUd4jcyNFg8Velp9Ra1XfxR3vgeDV1SZ3V1qd06XUCCGjU%2Fh8NEujW8U0tlwx5v2cTCXH8nNf2dRU%3D" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/scripting.html#the-scr...</a></li><li>WHATWG HTML Standard — Scripting：<a href="https://link.segmentfault.com/?enc=2p%2BxCP7a6Vd7nU0cIxJzpA%3D%3D.QgFeNw0Vosw7KFbce3TEENr7QyzyeBEfNok5UwFPm55YLmhVlDvzSvvAtSuRKV2OQd3DC95tG2kRj6lHAe10Ew%3D%3D" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/scripting.html</a></li><li>MDN — <code>&lt;script&gt;</code>：<a href="https://link.segmentfault.com/?enc=MtKnAp%2Bma%2FNeFkp6tBw%2BNA%3D%3D.Jicufd7MfXMiFW6qdXyAm%2FOSpIs3UfsoO1rqxqX9JtraFyc%2BS0WJTn1JIsdhkjYiKnuuJDOwrXpFRM316Mfb3Ms%2FYmPHjILTo6che%2BeY7cA%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/E...</a></li><li>MDN — <code>DOMContentLoaded</code>：<a href="https://link.segmentfault.com/?enc=A4mKQ1EgH%2Fdbvx8xAPUwjQ%3D%3D.tEos8Tlpp4fl2XLRlWCHjt4X2B9Wy%2FcM3dojpmqOe3N%2BaoYIFwx3RoJyxQmLWBlh0MLm2pZGSg5ljTOvirSLTtQsoyZBlUuRMk5xx1DMP6%2BrMlDLlGKS7HAPRvAm9DJj" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/Document/DOM...</a></li><li>MDN — JavaScript modules：<a href="https://link.segmentfault.com/?enc=uhHihWYBav12EE2H1t8t5g%3D%3D.Pe9R24aBQvWALnAQqWXM%2BHvZ1cDobDv29iYwrR5SJS1koLo3XhxCxKvuvEfFF1O4WLnxbQ2tC%2FQ%2BmlyFguIhEIuyCQ0xn6gH%2BymegGJB3Ps%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide...</a></li><li>web.dev — Async vs defer：<a href="https://link.segmentfault.com/?enc=eegdQq2IcoUHkOZTK90ZZQ%3D%3D.KIKvO2wOrpiB5iHCEJDRW7FbRBoRsvhGiD6V3HYOwqNd1PhiZd%2FbWp%2BUjhPTsV99" rel="nofollow" target="_blank">https://web.dev/articles/async-defer</a></li></ol><blockquote><code>ms</code> 是人为网络延迟，实际时间会受网络影响，但顺序/readyState 结论不变。</blockquote>]]></description></item><item>    <title><![CDATA[开发者如何实现业务智能问数？厦门航空 95% 准确率方案解析 OceanBase技术站 ]]></title>    <link>https://segmentfault.com/a/1190000048450143</link>    <guid>https://segmentfault.com/a/1190000048450143</guid>    <pubDate>2026-12-08 11:01:24</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>以下为演讲实录。</p><p>大家好，我是厦门航空的吴子轩，主要负责公司 AI 基础设施规划和大模型应用建设。很高兴今天与大家分享厦航从航司大模型到 AI 数据底座的实践探索。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450145" alt="图片" title="图片"/></p><p>近几年，AI 正在逐步融入民航的安全、运行和出行等领域。技术本身也在快速变化：大模型从最初回答问题的聊天机器人，发展到能够理解目标、自主规划和调用工具的智能体。</p><p>对航空公司而言，新的能力带来了很多机会，也让一个问题变得更加具体：怎样让 AI 真正理解民航业务，并在日常工作中发挥作用？</p><p>我们在实践中逐渐认识到，让 AI 懂行业，背后是数据与知识沉淀的功夫。模型建设和数据建设，需要一起往前走。</p><p><strong>01</strong></p><p><strong>AI 场景越多，越需要解决数据与知识的重复建设</strong></p><p>航空公司拥有丰富的数据，航行通告、气象报文、飞行数据、维修记录、技术手册，都蕴含着业务价值。但这些数据的形态不同，存储位置不同，理解它们所需要的专业知识也不同。</p><p>过去，不同业务领域往往各自建设系统、存储数据。随着 AI 应用不断增加，我们发现，每个新场景都可能需要重新接入数据、对齐口径、训练模型。一个场景可以用起来，并不意味着它的经验能直接复制到下一个场景。如果每次都从头做，应用越多，重复建设就越多，规模化推广的成本也很难降下来。</p><p>民航的专业门槛又进一步增加了难度。航行报文中有大量缩写和特殊表达，机务手册有复杂的专业术语，安全报告也需要统一的分类与判断标准。通用模型具备语言能力，但要真正进入业务流程，还需要理解这些行业知识。</p><p>因此，厦航选择了两条路径同步推进。一条是建设民航大模型，把航空安全、飞机维修、运行控制、航旅服务等核心领域知识融入模型，让 AI 读懂航司业务；另一条是完善数据底座，让数据可信、可问、可追溯，为模型和应用提供高质量的数据。</p><p>两者相互促进：数据帮助模型理解业务，模型也帮助我们更好地利用数据。向上，智能体可以结合模型与数据的能力完成任务；向下，尽可能复用统一的基础能力，减少新的数据孤岛。</p><p><strong>02</strong></p><p><strong>让 AI 懂行业，把专业知识沉淀进真实场景</strong></p><p>在模型建设上，厦航采用了分层设计，构建三层大模型体系：L0 是通用基础大模型，提供语言理解、推理等基础能力；L1 是民航领域大模型，持续沉淀行业知识；L2 面向具体业务场景，解决实际工作中的问题。AI 平台统一承载模型训练、评测、部署和应用编排。这样，通用能力可以共享，领域知识可以复用，具体场景又能够保持专业性。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450146" alt="图片" title="图片" loading="lazy"/></p><p>第一个场景，是航行通告智能解析。航行通告记录机场、跑道、空域等状态变化，直接关系到航班运行。全球每年产生约 150 万份航行通告，既数量庞大，又包含大量非自然语言表达，理解和处理的要求很高。</p><p>过去，情报员需要以双人背靠背的方式，进行 7×24 小时解析与复核。我们先梳理历史数据，再建设解析智能体，形成“AI 智能分类＋大模型解析＋情报员复核”的人机协同模式。目前，航行通告智能解析准确率超过 95%，人效提升超过 50%。人工复核仍然是流程中的重要环节，AI 能帮助专业人员减少重复劳动，把精力放在更需要判断的工作上。</p><p>第二个场景，是安全信息报告智能处理。一线员工提交的安全报告，是发现隐患的重要来源。随着报告数量增长，有限的专家资源需要处理越来越多的信息。与此同时，标签体系复杂、人工判断存在差异、报告流转可能滞留，都影响着处理效率。</p><p>我们对历史报告进行标注、解析和归类，将事件分类、重复检测、条款匹配等能力融入智能处理流程。目前，事件分析准确率达到 99%，AI 辅助效率提升 40%，也推动了判定标准的统一。这项工作的价值，不只是让报告处理得更快，也在于让安全信息能够按照更一致的规则进入后续流程，帮助隐患更及时地被识别和处置。</p><p>第三个场景，是机务智能翻译。厦航现行有效的工程技术文件约有 5500 份，每月需修订 600 至 1000 份，人工翻译面临周期长、术语不统一等问题。我们基于机务工卡、厂家手册、维修记录等资料，构建专业数据集，形成“大模型初译＋相似译文比对＋工程师审阅发布”的协同模式。经过确认的译文再回流到数据平台，持续用于迭代。目前，人均翻译效率提升超过 40%。统一术语和表达规范，也有助于减少理解偏差。</p><p><strong>03</strong></p><p><strong>从分布式数据库到智能问数</strong></p><p><strong>携手OceanBase 加快数据能力建设</strong></p><p>在推进模型和应用建设的同时，厦航也在加快数据能力建设。2025 年 4 月，我们与 OceanBase 合作，启用第一套自主可靠的分布式数据库。经过约七个月的核心负载验证，2025 年 11 月开始承载部分核心业务。目前，高可用切换仅需 4 秒，复杂查询能力提升 4.96 倍。</p><p>2026 年，我们进一步与 OceanBase 合作推进企业智能问数。在前期探索基础上，相关场景逐步进入业务应用阶段。这也让双方的合作从数据库建设，进一步延伸到业务人员如何使用数据。数据库承载了业务数据，接下来还要让这些数据更方便地被理解、查询和分析。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450147" alt="图片" title="图片" loading="lazy"/></p><p><strong>04</strong></p><p><strong>星语智能问数</strong></p><p><strong>让业务人员不再围着固定报表找答案</strong></p><p>过去，业务人员想查数据，通常先向 IT 部门提需求，再等待开发报表。固定报表能回答一部分问题，但经营分析中的临时问题不断变化，报表没有覆盖的内容，往往还需要另外处理。不同业务领域对同一个指标的理解可能也不完全一致。如果口径没有对齐，即使查出了数字，后续分析和沟通也会遇到困难。</p><p>我们希望改变这种用数方式，让业务人员能够用一句话表达需求，由 AI 理解意图、匹配指标，帮助他们获取结果并开展分析。</p><p>基于这一思路，我们与 OceanBase 一起打造了厦航星语智能问数平台。</p><p>以财务为例，业务人员关注月度、季度收入与利润的变化，关注航线和航班的成本构成，也关注预算执行、应收应付和资金情况。这些问题既有明确的业务含义，也涉及不同分析维度。要让业务人员用自然语言提问，系统就必须把他们关心的问题与对应的数据指标连接起来。我们希望 AI 能理解业务人员在问什么，也理解这些数据代表什么。</p><p>首先，是从“人找数”到“数随人问”。业务人员可以围绕当前的问题发起查询，减少对固定报表和反复取数的依赖；其次，是从各自理解口径到推动口径一致。让问题与指标建立清晰的对应关系，才能让不同人员围绕同一份数据开展讨论；第三，是在获取数据之后，进一步辅助分析。AI 不只是返回一个数字，还可以协同业务人员开展归因分析，为判断提供参考。</p><p>目前，在已经开展应用的实测场景中，准确率超过 95%，财务等领域已经进入日常使用。让数据从固定报表变成随身可问的助理，数据平台的价值才能真正进入业务决策过程。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450148" alt="图片" title="图片" loading="lazy"/></p><p><strong>05</strong></p><p><strong>下一步，让已经验证的能力走向更多业务领域</strong></p><p>接下来，我们希望从三个方面继续推进。</p><p>第一，进一步完善统一的多模态数据管理能力。除了结构化数据，企业还有大量文档、影像、语音等非结构化数据。我们计划在 2027 年 1 月推进企业级多模态数据的统一纳管，打通接入、存储和加工流程。同时，我们希望把业务本体能力融入知识库建设，将业务概念及其关系组织起来，为模型和智能体提供更清晰的语义与上下文。</p><p>第二，把已经验证的经验复制到更多场景。财务、机务等领域的智能问数和知识库实践，让我们积累了一些经验。下一步，希望把这些经验逐步应用到飞行、营销服务、IT 等领域，推动应用从小范围验证走向更大范围的生产使用。</p><p>第三，进一步深化行业合作。我们希望与 OceanBase 等伙伴一起，共建航空公司的业务本体和高质量数据集，让行业知识持续沉淀，让已经验证的能力能够被更多场景复用。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450149" alt="图片" title="图片" loading="lazy"/></p><p>我们始终相信，AI 的价值，是把人从重复、烦琐的劳动中解放出来，去做更专业、更有温度的事。这也与厦航“帮助更多人行走天下”的使命同频共振。</p><p>谢谢大家！</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450150" alt="图片" title="图片" loading="lazy"/></p><p>立即试用 OceanBase 企业版，体验国产数据库能力<a href="https://link.segmentfault.com/?enc=auFMhOrT7mhIa2Fq2xY1ng%3D%3D.pMN13drDislm8b0NFjwfObk5iLvF0X%2F6BbF38I6gebRV0TVgwFF%2BkS3Cn5UGKwHoRJK1QF3p41essmg8jgb3VsoxLogFgJIxeDFmmR%2FC9DcKUbqLcWFwhi%2BUHiEuqe3nEco7KstOtASK1fhGKtEn8iuRzLOPUMKFUs6o3iCzOQ8%3D" rel="nofollow" target="_blank">立即试用</a></p>]]></description></item><item>    <title><![CDATA[复盘人、带队人、售前聊那些没做成的单 CRM老兵 ]]></title>    <link>https://segmentfault.com/a/1190000048449978</link>    <guid>https://segmentfault.com/a/1190000048449978</guid>    <pubDate>2026-12-08 10:07:33</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h3>一、先把那几单摆到桌上</h3><p>商机复盘人： 今天不看谁的业绩，只看那几条没做成的单。我把记录都调出来了，从最初接触到最末沟通。中间隔着很长一段空白。不是没人管，是管的人换了，接手的那位不知道前面谈到哪一步，只能从头再问客户。</p><p>销售带队人： 那几条我心里有数。客户后来换了方向，预算也砍了，我们再去也没用。当时我问过，下面的人说在跟，我就没细追。现在回头看，是我追得不够，这个我认，但真要说哪一步做错了，我也说不上来。当时看着都挺正常。</p><p>售前支持人： 我插个话。其中一条我参与过，方案是我出的。客户问的几个参数问题，我给了答复，但没人告诉我他们看没看。后面再没叫过我，我以为这事早就结束了，直到今天才知道它还挂在系统里，一直没人动过。</p><p>商机复盘人： 记录里没有这几个问题的答复，也没有谁确认过对方看过。我想说的就是这一点：不是哪个人偷懒，是这几步之间没人接上，事情就断在那里。断口还很平整，看起来谁都没错。这种断法最难查，因为它不疼不痒。</p><ul><li>丢单的原因常常不在最后一刻，而在中间断了一截</li><li>记录缺一段，后面所有人都得靠猜</li><li>三方对同一条单的记忆，往往差得很远</li></ul><h3>二、带队人说客户变了，复盘人不同意</h3><p>销售带队人： 我的看法没变。这几条单最后都是客户自己变了，要么预算没了，要么上面换了人。要么同行给的条件更好。摊开讲，该做的我们做了，该跑的也跑了，客户门口前后去了多趟。方案也改过几稿。没什么可后悔的，至少当时是这么想的。</p><p>商机复盘人： 客户变，我认。但变之前有没有征兆？记录里最末那次沟通写着“客户认可方案，等通知”。等通知这几个字，本身就说明当时没人知道下一步是什么，也没人打算去弄清楚，都在等天上掉下来。等到最后谁也没等到。</p><p>销售带队人： 那也可能是客户没给准话，销售只能这么写，总不能编个时间上去，编了后面更难交代，客户一问就露馅，反倒把仅有的一点信任也耗掉。所以当时就写了等通知，写完也就放下了。谁也没觉得这几个字有什么问题。</p><p><img width="723" height="412" referrerpolicy="no-referrer" src="/img/bVdrsc7" alt="![" title="!["/>](/img/bVdrsc7)</p><p>商机复盘人： 有可能。可如果当时往深里再问，问清是等谁的通知、大概哪个时段会有，这条单或许能早一点被处理，而不是躺到年底清账时才被发现。翻出来时已经没人认得。那时候再想救，客户的年度安排早就定了，说什么都晚。</p><ul><li>客户变了是结果，不是原因</li><li>“等通知”这三个字，值得当场追问下去</li><li>需求真消失的少，没人接上的多</li></ul><h3>三、售前看到的是另一面</h3><p>售前支持人： 从我这头看，问题出在中间那环。销售把客户的话带过来，我要的参数、工况、验收口径，他答不全；我出的方案，他也不一定讲得清。来回几次，客户就觉得我们不够专业，问什么都答得含糊。热情也一点点冷下去。</p><p>销售带队人： 这话有点重。销售不可能什么都懂，客户提的专业问题，本来就该由懂的人去答。硬要销售接住，反而是赶鸭子上架，答错了更麻烦。答得含糊也照样丢分。这不是态度问题，是分工没分清，分清了谁都轻松。</p><p><img width="723" height="441" referrerpolicy="no-referrer" src="/img/bVdrsdd" alt="![" title="![" loading="lazy"/>](/img/bVdrsdd)</p><p>售前支持人： 我不是怪谁，是想说个办法。哪怕通个电话，让我直接问客户几个问题，也比我猜着写方案强。可很多时候，直到要交东西了，我才真正看到客户的原话。平心而论，那时候方案已经定了调子。改都难改，只能硬着头皮往下走。</p><p>商机复盘人： 这条我记下了。方案是猜出来的，后面所有的承诺、条件、时间都建在猜测上，一处错。处处要返工。客户不是不给我们机会，是每次给的机会都没人接住。久了人家就不给了，连拒绝都懒得说，直接不接电话。</p><ul><li>专业问题让专业的人直接答，别经手转述</li><li>售前介入的时点要写清楚，别等东西做完才叫</li><li>方案里的假设要标出来，别当成事实</li></ul><h3>四、三个人对“什么时候该报警”吵起来</h3><p>销售带队人： 你们说的报警，我担心的是另一件事。报得太早，等于承认自己搞不定；报得太勤，上面天天问，下面更不愿意报。最后报上来的都是好消息，坏消息全捂在手里，等捂不住的时候已经烂透。想救也没处下手。</p><p>商机复盘人： 这个担心是真的，我见过。可现在的状况恰好反过来：没人报，等到发现已经晚了。与其争论报得早不早，不如先把“什么算卡住”说清楚，标准清楚了，报起来才不心虚，也不至于被人当成无能，反倒像是在按规矩办事，谁也挑不出毛病。报的人也不必看谁脸色。</p><p>售前支持人： 我提一条：客户连着几次问同样的问题，就算卡住。那说明我们始终没给到他要的答案，问到第三遍的时候，人家其实已经在别处打听了，只是还没说破。等说破，往往就是通知你结果，中间连争的余地都没有。</p><p>商机复盘人： 这条好用，因为它看得见。类似的还有：约好的会一直往后推、该见的人始终没见着、方案发出去没人提意见。这几样凑在一起，基本就可以报，不必等谁拍板，也不必等事情彻底凉透才肯开口，那时候说什么都晚了。</p><ul><li>报警的难处不在规则，在报的人怕担责任</li><li>判断标准要看得见，别用“感觉不对”</li><li>报了之后有人接，人才愿意继续报</li></ul><h3>五、吵完之后留下什么</h3><p>销售带队人： 吵了这半天，总得留下点什么。说白了，我的意思是别搞成一堆表，最后没人填。填了也没人看。白白消耗大家的耐心，下次再提这事，谁都不愿意配合，只当又是一阵风，应付两句就过去了。规矩也就成了摆设。</p><p>商机复盘人： 留下三条就够：卡住的判断标准、谁负责看、看了之后做什么。其余的交给日常，别指望靠开会解决。会开得再热闹，散场之后没人动，等于没开。与其如此，还不如把这点时间省下来，去跟客户多聊两回。</p><p>售前支持人： 还有一条：把我拉进去的时机写清楚。什么时候必须叫售前，什么事可以直接答，写明白。大家照着做。这样不必每次靠人情，也不必猜对方愿不愿意帮忙，事情该谁做就落在谁头上。出了岔子也找得到人。</p><p>商机复盘人： 海软CRM里留下的那些记录，成了我们今天唯一能翻的东西。要是当时连这些都没有，这场复盘就只能靠三个人的回忆，谁也说服不了谁，最后照旧各说各话。下一条单，多半还会丢在同样的地方，再复盘同样的内容。</p><ul><li>复盘要落到三条以内的动作，多了执行不了</li><li>谁看、看什么、看完做什么，缺一样都空转</li><li>记录是复盘的底子，没底子只能靠嗓门</li></ul><h3>六、常被问到的几个问题</h3><p>1.问：这种三方复盘要经常开吗</p><p>答：不必经常，但要固定。丢了大单就开，别攒到年底一起算，那时记忆已经模糊，情绪也淡了。时间控制得短一些，只说事实和动作，不开成表态会。开得勤了会流于形式，开得太少又会积压，找到自己的节奏最重要，别照抄别人的频率。</p><p>2.问：复盘时要不要追到具体的人</p><p>答：追到动作，不追到人。说清哪一步没做、当时谁知道、为什么没做，这些是有用的；指名道姓地批评，只会让人下次把记录写得更漂亮。真要说责任，先看规则有没有给清楚，规则含糊的时候怪人并不公平，改规则比换人划算。</p><p>3.问：售前总说销售不给信息，怎么破</p><p>答：把要求写具体。不是“给足信息”，而是列清哪几项必须有：工况、参数、验收口径、时间要求。缺了就不出方案，或者出了标注“待确认”。规则清楚了，扯皮就少，销售也知道该问什么，不必凭印象应付，也不至于漏项。</p><p>4.问：销售不愿意报警，怎么办</p><p>答：先解决怕的问题。报警之后如果只换来责问，谁都不会再报。把报警定义成求助：报了，说明你发现了问题；不报，才是隐瞒。这个口径要由带队的人反复讲，讲到自己先做到，下面才会真的相信，否则只是口号，喊久了没人信。</p><p>5.问：客户变了这种情况，真的没法提前看出来吗</p><p>答：多数能。客户要变，前面总有动静：回复变慢、临时取消会议、开始问一些和项目无关的事。这些信号单看都不算什么，连起来就有了意思。问题在于没人把它们记下来，也就没人连得起来，最后只能归到“客户变了”，其实是被我们放凉的。</p><p>6.问：复盘出来的结论怎么才能落地</p><p>答：落到人和时间上。每条结论都对应到具体动作、接手的人、完成时点，写下来，下次复盘先看上次的做没做。不做这一步，结论就只是会上说得漂亮的话，过几天谁都想不起来，下一单还会丢在同样的地方，没人拦得住，也没人记得住。</p>]]></description></item><item>    <title><![CDATA[多协议工业数据采集的配置方法与传输效率优化研究 北京燕邦科技 ]]></title>    <link>https://segmentfault.com/a/1190000048450003</link>    <guid>https://segmentfault.com/a/1190000048450003</guid>    <pubDate>2026-12-08 10:06:44</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><strong>工业数据采集协议选型指南</strong></p><p>——配置方式分类、传输性能实测与现场效率优化</p><h2><strong><em><em><em/>1  前言</em></em></strong>**</h2><p>工业数据采集面临的核心矛盾在于：现场设备品牌与型号繁杂，通讯协议与接口标准不统一，而平台侧对数据实时性与完整性的要求持续提高。工程实践中，协议配置方式的选择直接决定实施成本，传输机制的差异则决定采集效率。本文从配置方式与传输效率两个维度，对常见工业协议进行系统性归纳与实测对比，为采集方案的选型与优化提供依据。</p><p>为避免停留在协议名称的罗列上，本文先按“现场工程实际怎么配”把协议归为九类，说明每一类的配置依据与典型适用场景；再以同一硬件平台下的读取周期实测数据，比较不同传输机制的性能差别；最后梳理现场常见的干扰因素，给出可落地的采集效率优化思路。</p><h2><strong><em><em><em/>2  按配置方式划分的协议类别与适用场景</em></em></strong>**</h2><p>不同协议的配置逻辑差异显著。判断一个协议在现场好不好用，首先要看它靠什么把设备数据“对上号”：是逐点填寄存器地址，是导入厂商的点表文件，是加载成套的工程模板，还是直接写代码对接。按这一标准，常见协议可大致分为九类，各类的配置依据与主要难点如图1所示。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/273/893/273893176-6b175cf7709d8" alt="" title=""/>图1  工业协议配置方式分类</p><h3><strong><em><em><em/>2.1  寄存器点表类：Modbus、T188仪表、PLC</em></em></strong>**</h3><p>此类协议以设备寄存器点表为配置依据，逐点定义地址、数据类型与读写属性。配置工作量与点位规模成正比，型号各异的仪表往往还要对照各自的寄存器手册逐项核对，是现场最容易出错也最耗时的环节。部分设备接口需经转换或扩展以满足通讯需求。</p><h3><strong><em><em><em/>2.2  电力规约点表类：CDT91、DL/T645、IEC 101/102/103/104</em></em></strong>**</h3><p>依据电力设备点表进行配置。规约本身由标准统一，但其中102、103、104规约因厂商实现差异，往往需要针对不同厂商做适配匹配，同一份点表在不同厂家装置上不一定能直接复用。</p><h3><strong><em><em><em/>2.3  工程模板类：机床、机器人、注塑机</em></em></strong>**</h3><p>通过加载工程模板实现对接，不需要逐点配置地址。现场数控系统版本较多，模板的版本适配是实施重点，模板与系统版本不匹配时通常表现为点位读不到或数据错位。</p><h3><strong><em><em><em/>2.4  文件/库加载类：IEC 61850、SNMP</em></em></strong>**</h3><p>分别通过加载调用ICD文件与MIB库完成配置，用于对接不同厂商平台。这类方式省去了手工建点，但配置结果高度依赖厂商提供的文件是否规范、私有节点是否完整。</p><h3><strong><em><em><em/>2.5  扫点类：OPC DA、OPC UA、BACnet</em></em></strong>**</h3><p>一般采用扫点方式配置工程，客户端自动浏览并获取可用点位，配置量明显小于手工建点。其中OPC DA涉及DCOM对接与跨平台应用问题，配置复杂度相对较高；OPC UA在跨平台与安全机制上更适应现在的网关形态。</p><h3><strong><em><em><em/>2.6  数据库接口类：MySQL、SQL Server、Oracle</em></em></strong>**</h3><p>通过调用数据库接口对接。各现场表结构可能不一致，通常需要二次开发，把业务表的数据映射为采集点。此类方式多用于已有信息系统的数据抽取，而非直接对接现场设备。</p><h3><strong><em><em><em/>2.7  平台规范开发类：HTTP、MQTT、212、XML、能耗协议</em></em></strong>**</h3><p>主要依据平台侧JSON或XML规范进行开发对接。配置工作前移到报文调试，平台规范一旦调整，往往需要重新联调。</p><h3><strong><em><em><em/>2.8  边缘计算类</em></em></strong>**</h3><p>可根据实际情况配置脚本语言，或开发C++驱动实现。适合协议私有、设备小众、无成熟驱动可用的场景，灵活度高，但开发、联调与后期维护周期也最长。</p><h3><strong><em><em><em/>2.9  运行环境限制</em></em></strong>**</h3><p>受库环境约束，部分机床驱动需运行于Windows系统环境；Oracle驱动目前支持x86平台。选型阶段如果不核对驱动对操作系统与CPU架构的依赖，很容易出现方案已定、网关却跑不起来的情况。</p><h2><strong><em><em><em/>3  传输效率的实测对比</em></em></strong>**</h2><p>不同协议的传输效率存在明显差异。以ARM架构设备为测试平台，实测读取周期见表1。</p><p>表1  典型协议读取周期实测（ARM架构）</p><p>| <br/><strong>协议/设备类型</strong><br/> | <br/><strong>点位数</strong><br/> | <br/><strong>读取周期</strong></p><table><thead><tr><th> </th></tr></thead><tbody><tr><td> </td></tr></tbody></table><p>Modbus TCP<br/> | <br/>200<br/> | <br/>最快100 ms<br/> |<br/>| <br/>Modbus TCP<br/> | <br/>1000<br/> | <br/>约1 s<br/> |<br/>| <br/>Modbus TCP<br/> | <br/>3000<br/> | <br/>约5 s<br/> |<br/>| <br/>IEC 60870 / 61850<br/> | <br/>3000<br/> | <br/>约1 s<br/> |<br/>| <br/>OPC DA / OPC UA<br/> | <br/>3–5万<br/> | <br/>约3 s（异步优于同步）<br/> |<br/>| <br/>机床/机器人/注塑机（固定模板）<br/> | <br/>—<br/> | <br/>单次3–5 s<br/> |</p><p>注：读取周期为对应点位规模下的整轮采集耗时；OPC DA与OPC UA在相同点位下异步方式优于同步方式。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/160/964/1609641598-6b175d08a85f5" alt="" title="" loading="lazy"/>图2  典型协议读取周期对比（ARM架构实测）</p><p>从图2可以看出两条不同的增长曲线。Modbus TCP在200点时最快仅需100 ms，点位增加到3000点后周期拉长到约5 s，问答轮询的报文总量随点位线性增加，周期也就随之线性上涨；而IEC 60870/61850在同样3000点规模下约1 s完成，OPC DA/OPC UA则在3–5万点规模下仍能维持约3 s。</p><p>从传输机制看，问答式协议（如PLC、Modbus）效率相对较低，每读一个点都要一次请求与应答往返；监听式与订阅式协议（如定制UDP、OPC UA）效率较高，设备侧主动组织数据上送，网关不必逐点等待应答。在点位与设备数量相同的条件下，网口传输速率高于串口设备；无线方式因网络实时变化较大，存在不确定性。机床、机器人、注塑机受控制器自身接口与模板读取机制限制，单次读取普遍在3–5 s，属于设备侧能力边界，靠网关侧优化空间有限。</p><h2><strong><em><em><em/>4  现场影响因素与效率优化</em></em></strong>**</h2><p>实测数据是相对理想的平台内结果，落到现场，采集周期还受多方面因素影响。</p><p>一是现场仪表芯片性能。低端仪表与老型号PLC的响应能力有限，单次应答本身就慢，网关配置再高也难以提速，这种情况下只能压缩点位或降低采集频率。</p><p>二是通讯线路干扰、线路长度及通讯参数。总线过长、与动力电缆同槽敷设、接地不良都会引起丢包与重传，实际周期可能成倍增加；波特率、校验方式、超时与重试次数等通讯参数设置不当，同样会让采集效率明显下降。</p><p>三是一条总线上的从站数量与轮询队列。挂载过多从站时，轮询排队本身就会拉长周期，宜按区域拆分多路串口通道，把负载分散开。</p><p>在设备与线路条件既定的前提下，采集策略是可调空间最大的一环：优先选择支持订阅或主动上送的协议，按变化量上传而非全量周期轮询；寄存器类协议按连续地址成块批量读取，减少单次报文数量；按信号重要程度分级设置周期，关键的压力、转速信号缩短周期，温度、能耗等缓变量适当放宽；无线与不稳定链路场景配置本地缓存与断点续传，避免网络抖动造成数据缺失。整体链路关系如图3所示。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/753/156/753156226-6b175d13e51c9" alt="" title="" loading="lazy"/>图3  现场采集链路拓扑与效率优化要点</p><h2><strong><em><em><em/>5  选型要点与结语</em></em></strong>**</h2><p>综合配置方式与传输效率两个维度，选型可遵循几条基本判断。</p><p>面向仪表、变频器与通用PLC的中小规模采集，Modbus系列配置简单、成本可控，是默认选择；但点位规模上万时应评估轮询周期是否满足业务要求，必要时改为分区采集或更换支持订阅的协议。配电室、综保与电表场景优先采用电力规约，实施前须按厂商逐一核对点表与私有扩展。机床、机器人产线的读取周期受控制器能力限制，宜采用成熟模板驱动并接受其固有节拍，把实时性要求高的信号另走通道。上位机与SCADA对接优先选OPC UA，可避开OPC DA的DCOM与跨平台问题。对接平台、能耗与环保上报以MQTT、HTTP为主，重点在报文调试与补传机制。非标私有设备需评估脚本或驱动开发成本，并预留联调周期。</p><p>工业协议选型，从来不是单纯比较速度，而是在配置工作量、设备兼容性、实时指标、预算与后期维护之间取得平衡。先分清协议的配置模式，再结合点位规模与链路条件预估性能，才能减少现场返工。</p>]]></description></item><item>    <title><![CDATA[从 “硬编码注解” 到 “配置化脱敏”：3 步实现动态规则，业务再也不催我改代码了！ linyb极客]]></title>    <link>https://segmentfault.com/a/1190000048450007</link>    <guid>https://segmentfault.com/a/1190000048450007</guid>    <pubDate>2026-12-08 10:05:46</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在后端开发中，<strong>数据脱敏</strong>是绕不开的刚需——手机号、身份证、邮箱等敏感信息，必须“遮遮掩掩”才能返回给前端。但你是不是也遇到过这样的麻烦：</p><p>每次新增脱敏字段，都要在实体类上写<code>@JsonSerialize</code>注解；业务部门改个脱敏规则（比如手机号从“前3后4”改成“前4后3”），就得改代码、提分支、走发布流程；多租户场景下，A租户要脱敏邮箱，B租户不需要，更是要写一堆条件判断……</p><p>前阵子我就被这事儿逼得没办法——业务同事每周催3次“能不能让脱敏规则灵活点”，于是干脆重构了整套方案：<strong>去掉所有硬编码注解，改用“远程配置+动态序列化”实现，业务自己在配置平台改规则，不用再找开发！</strong></p><p>今天就把这套“配置化数据脱敏方案”拆解开，从核心思路到完整代码，手把手教你落地，让你再也不用为改脱敏规则加班！</p><h2>一、先聊聊老方案的“坑”：为什么注解式脱敏不香了？</h2><p>在讲新方案前，先复盘下之前用的“注解式脱敏”——这是很多项目的第一选择，但规模大了之后问题会越来越明显。</p><p>之前的实现很简单：自定义一个<code>@Sensitive</code>注解，在需要脱敏的字段上标注，再配合<code>DesensitizedJsonSerializer</code>序列化器，序列化时根据注解参数处理数据。</p><p>核心代码大概长这样：</p><pre><code class="java">// 实体类字段加注解（硬编码规则）
-public class User {
-    private Long id;
-    @Sensitive(type = SensitiveType.PHONE) 
-    private String phone;
-    @Sensitive(type = SensitiveType.ID_CARD)
-    private String idCard;
-    // 其他字段...
-}
-
-// 序列化器依赖注解参数
-public class DesensitizedJsonSerializer extends JsonSerializer&lt;String&gt; implements ContextualSerializer {
-    private Sensitive sensitive;
-    @Override
-    public void serialize(String s, JsonGenerator gen, SerializerProvider provider) throws IOException {
-        // 从注解获取规则，调用脱敏方法
-        gen.writeString(EntityUtils.getDesensitizedValue(sensitive, s));
-    }
-    // 从字段注解中提取脱敏规则...
-}</code></pre><p>这套方案初期很高效，但跑了半年后，3个“硬伤”越来越突出：</p><ol><li><strong>代码侵入性强</strong>：每加一个脱敏字段，就要改实体类加注解；如果实体类是公共DTO（比如多服务复用），还得协调多团队修改，沟通成本高。</li><li><strong>规则修改不灵活</strong>：业务想调整脱敏逻辑（比如身份证从“前6后4”改成“前4后2”），必须改注解参数、重新打包发版，最快也要1小时，应急场景根本跟不上。</li><li><strong>多租户场景hold不住</strong>：不同租户的脱敏需求不一样（比如租户A要脱敏邮箱，租户B不脱敏），总不能为每个租户写一套实体类吧？只能加大量<code>if-else</code>，代码越写越乱。</li></ol><p>业务部门提需求时说得很直白：“我们只想在后台选个字段、填个规则，不想每次都等开发排期”——这就是我们重构的核心目标：<strong>让脱敏规则和代码解耦，实现“配置化、动态化、租户隔离”</strong>。</p><h2>二、新方案核心思路：3个关键点打破“硬编码依赖”</h2><p>既然老方案的问题是“规则写死在代码里”，那新方案的核心就是“把规则抽出来，从远程获取，在序列化时动态应用”。</p><p>整体流程一句话讲清楚：<br/><strong>项目启动/请求触发时，先拉取当前租户的脱敏规则（存缓存）→ JSON序列化前，自动拦截所有字段→ 对照规则匹配，命中的字段脱敏，未命中的返回原始值</strong></p><p>拆解成技术细节，有3个关键点必须落地：</p><table><thead><tr><th>核心环节</th><th>解决的问题</th><th>技术选型</th></tr></thead><tbody><tr><td>规则远程存储与拉取</td><td>规则和代码解耦，业务可在配置平台修改</td><td>配置平台（Nacos/Apollo）+ 自定义拉取客户端</td></tr><tr><td>多租户规则隔离</td><td>不同租户用不同规则，互不干扰</td><td>租户上下文（TenantContext）+ 按租户缓存规则</td></tr><tr><td>动态序列化拦截</td><td>不用加注解，自动识别需脱敏字段</td><td>Jackson的BeanSerializerModifier + 自定义序列化器</td></tr></tbody></table><p>简单说：<strong>用“配置平台存规则、租户上下文做隔离、Jackson拦截做脱敏”，彻底取代注解硬编码</strong>。</p><h2>三、手把手落地：完整代码+测试验证（可直接复用）</h2><p>接下来我们把方案拆成“规则管理”“脱敏实现”“序列化拦截”3个模块，每个模块都给可直接复制的代码，最后用测试验证效果。</p><h3>模块1：规则管理——从远程拉取+多租户缓存</h3><p>首先要解决“规则从哪来、怎么存、怎么快速取”的问题。这里设计3个组件：</p><ul><li><code>MaskingRule</code>：规则实体（定义“哪些字段要脱敏、怎么脱敏”）</li><li><code>RemoteMaskingRuleClient</code>：远程拉取客户端（从配置平台拿规则）</li><li><code>TenantMaskingRuleManager</code>：规则管理器（缓存+租户隔离）</li></ul><h4>1.1 定义规则实体（MaskingRule）</h4><p>规则要包含“定位字段”和“脱敏参数”，字段设计如下：</p><pre><code class="java">@Data
-@NoArgsConstructor
-@AllArgsConstructor
-public class MaskingRule {
-    // 要脱敏的类名（全路径，如com.xxx.dto.User）- 定位“哪个类”
-    private String className;
-    // 要脱敏的字段名（如phone、idCard）- 定位“哪个字段”
-    private String fieldName;
-    // 脱敏类型（如PHONE、ID_CARD、EMAIL，支持自定义）
-    private String maskingType;
-    // 前缀保留长度（优先级高于默认规则，如手机号保留前4位）
-    private Integer prefixLength;
-    // 后缀保留长度（如身份证保留后2位）
-    private Integer suffixLength;
-    // 掩码字符（默认*，支持#、?等）
-    private Character maskChar;
-    // 租户ID（多租户隔离用，默认租户填DEFAULT）
-    private String tenantId;
-}</code></pre><h4>1.2 远程拉取客户端（RemoteMaskingRuleClient）</h4><p>负责从配置平台（比如Nacos/Apollo）拉取规则，这里用RestTemplate模拟HTTP请求，实际项目可替换成配置平台的SDK（如NacosConfigManager）。</p><pre><code class="java">@Slf4j
-@Component
-public class RemoteMaskingRuleClient {
-
-    private final RestTemplate restTemplate;
-    private final MaskingProperties maskProperties; // 配置平台地址、超时时间等参数
-
-    // 构造函数注入配置（MaskingProperties需自己定义，存远程服务地址）
-    public RemoteMaskingRuleClient(MaskingProperties maskProperties) {
-        this.maskProperties = maskProperties;
-        this.restTemplate = new RestTemplate();
-        // 设置超时时间，避免配置平台卡壳影响业务
-        restTemplate.setRequestFactory(new SimpleClientHttpRequestFactory() {{
-            setConnectTimeout(1000);
-            setReadTimeout(2000);
-        }});
-    }
-
-    /**
-     * 拉取指定租户的脱敏规则
-     */
-    public List&lt;MaskingRule&gt; fetchRulesForTenant(String tenantId) {
-        try {
-            // 拼接配置平台的请求地址（实际项目替换成你的真实URL）
-            String url = StrUtil.format("{}/api/masking/rule?tenantId={}", 
-                    maskProperties.getRemoteServiceUrl(), tenantId);
-            ParameterizedTypeReference&lt;List&lt;MaskingRule&gt;&gt; responseType = new ParameterizedTypeReference&lt;&gt;() {};
-            ResponseEntity&lt;List&lt;MaskingRule&gt;&gt; response = restTemplate.exchange(
-                    url, HttpMethod.GET, null, responseType);
-            
-            if (response.getStatusCode().is2xxSuccessful() &amp;&amp; response.getBody() != null) {
-                log.info("拉取租户[{}]脱敏规则成功，共{}条", tenantId, response.getBody().size());
-                return response.getBody();
-            }
-        } catch (Exception e) {
-            log.error("拉取租户[{}]脱敏规则失败", tenantId, e);
-        }
-        // 拉取失败时，返回兜底默认规则
-        return getFallbackDefaultRules();
-    }
-
-    /**
-     * 拉取默认规则（无租户/租户拉取失败时用）
-     */
-    public List&lt;MaskingRule&gt; fetchDefaultRules() {
-        try {
-            String url = maskProperties.getRemoteServiceUrl() + "/api/masking/rule/default";
-            ParameterizedTypeReference&lt;List&lt;MaskingRule&gt;&gt; responseType = new ParameterizedTypeReference&lt;&gt;() {};
-            ResponseEntity&lt;List&lt;MaskingRule&gt;&gt; response = restTemplate.exchange(
-                    url, HttpMethod.GET, null, responseType);
-            
-            if (response.getStatusCode().is2xxSuccessful() &amp;&amp; response.getBody() != null) {
-                return response.getBody();
-            }
-        } catch (Exception e) {
-            log.error("拉取默认脱敏规则失败", e);
-        }
-        // 最终兜底：返回系统内置的基础规则
-        return getFallbackDefaultRules();
-    }
-
-    /**
-     * 兜底规则（防止配置平台挂了，核心字段仍能脱敏）
-     */
-    private List&lt;MaskingRule&gt; getFallbackDefaultRules() {
-        List&lt;MaskingRule&gt; defaultRules = new ArrayList&lt;&gt;();
-        // 手机号：前3后4，*掩码
-        defaultRules.add(new MaskingRule("com.xxx.dto.User", "phone", "PHONE", 3, 4, '*', "DEFAULT"));
-        // 身份证：前6后4，*掩码
-        defaultRules.add(new MaskingRule("com.xxx.dto.User", "idCard", "ID_CARD", 6, 4, '*', "DEFAULT"));
-        // 邮箱：前3位，*掩码
-        defaultRules.add(new MaskingRule("com.xxx.dto.User", "email", "EMAIL", 3, 0, '*', "DEFAULT"));
-        return defaultRules;
-    }
-}</code></pre><h4>1.3 租户规则管理器（TenantMaskingRuleManager）</h4><p>核心是“按租户缓存规则”，避免每次序列化都远程拉取，同时支持手动刷新缓存（配置改了之后即时生效）。这里用Caffeine做本地缓存，也可以换成Redis（分布式场景）。</p><pre><code class="java">**
- * 租户脱敏规则管理器，负责获取和管理租户的脱敏规则
- */
-public class TenantMaskingRuleManager {
-
-    private final RemoteMaskingRuleClient remoteClient;
-    private final MaskingRuleCache ruleCache;
-    
-    // 三级缓存: tenantId -&gt; className -&gt; fieldName -&gt; MaskingRule
-    private final Map&lt;String, Map&lt;String, Map&lt;String, MaskingRule&gt;&gt;&gt; tenantClassFieldRulesCache = new ConcurrentHashMap&lt;&gt;();
-
-    public TenantMaskingRuleManager(RemoteMaskingRuleClient remoteClient, MaskingRuleCache ruleCache) {
-        this.remoteClient = remoteClient;
-        this.ruleCache = ruleCache;
-    }
-
-    /**
-     * 获取当前租户的所有脱敏规则
-     */
-    public List&lt;MaskingRule&gt; getCurrentTenantRules() {
-        String tenantId = TenantContext.getTenantId();
-        if (tenantId == null) {
-            return getDefaultRules();
-        }
-        return getRulesByTenantId(tenantId);
-    }
-
-    /**
-     * 根据租户ID获取脱敏规则
-     */
-    public List&lt;MaskingRule&gt; getRulesByTenantId(String tenantId) {
-        List&lt;MaskingRule&gt; rules = ruleCache.getRules(tenantId);
-        
-        if (rules == null) {
-            rules = remoteClient.fetchRulesForTenant(tenantId);
-            
-            if (rules != null) {
-                ruleCache.putRules(tenantId, rules);
-                updateTenantClassFieldRulesCache(tenantId, rules);
-            } else {
-                rules = getDefaultRules();
-            }
-        }
-        
-        return rules;
-    }
-
-    /**
-     * 刷新指定租户的规则缓存
-     */
-    public void refreshRuleCache(String tenantId) {
-        List&lt;MaskingRule&gt; newRules = remoteClient.fetchRulesForTenant(tenantId);
-        if (newRules != null) {
-            ruleCache.putRules(tenantId, newRules);
-            updateTenantClassFieldRulesCache(tenantId, newRules);
-        }
-    }
-
-    /**
-     * 获取当前租户指定类的脱敏规则映射
-     */
-    public Map&lt;String, MaskingRule&gt; getClassRules(Class&lt;?&gt; clazz) {
-        return getClassRules(clazz.getName());
-    }
-    
-    /**
-     * 获取当前租户指定类名的脱敏规则映射
-     */
-    public Map&lt;String, MaskingRule&gt; getClassRules(String className) {
-        String tenantId = TenantContext.getTenantId();
-        if (tenantId == null) {
-            return getDefaultClassRules(className);
-        }
-        
-        // 先从本地缓存获取
-        Map&lt;String, Map&lt;String, MaskingRule&gt;&gt; classFieldRules = tenantClassFieldRulesCache.get(tenantId);
-        if (classFieldRules != null &amp;&amp; classFieldRules.containsKey(className)) {
-            return classFieldRules.get(className);
-        }
-        
-        // 缓存未命中时构建并缓存
-        List&lt;MaskingRule&gt; rules = getRulesByTenantId(tenantId);
-        Map&lt;String, MaskingRule&gt; fieldRules = new HashMap&lt;&gt;();
-        for (MaskingRule rule : rules) {
-            if (className.equals(rule.getClassName())) {
-                fieldRules.put(rule.getFieldName(), rule);
-            }
-        }
-        
-        // 更新本地缓存
-        classFieldRules = tenantClassFieldRulesCache.computeIfAbsent(tenantId, k -&gt; new ConcurrentHashMap&lt;&gt;());
-        classFieldRules.put(className, fieldRules);
-        
-        return fieldRules;
-    }
-
-    /**
-     * 获取默认脱敏规则
-     */
-    private List&lt;MaskingRule&gt; getDefaultRules() {
-        return remoteClient.fetchDefaultRules();
-    }
-    
-    /**
-     * 获取默认的类脱敏规则
-     */
-    private Map&lt;String, MaskingRule&gt; getDefaultClassRules(String className) {
-        List&lt;MaskingRule&gt; defaultRules = getDefaultRules();
-        Map&lt;String, MaskingRule&gt; fieldRules = new HashMap&lt;&gt;();
-        for (MaskingRule rule : defaultRules) {
-            if (className.equals(rule.getClassName())) {
-                fieldRules.put(rule.getFieldName(), rule);
-            }
-        }
-        return fieldRules;
-    }
-    
-    /**
-     * 更新租户的类字段规则缓存
-     */
-    private void updateTenantClassFieldRulesCache(String tenantId, List&lt;MaskingRule&gt; rules) {
-        Map&lt;String, Map&lt;String, MaskingRule&gt;&gt; classFieldRules = new ConcurrentHashMap&lt;&gt;();
-        
-        for (MaskingRule rule : rules) {
-            String className = rule.getClassName();
-            classFieldRules.computeIfAbsent(className, k -&gt; new ConcurrentHashMap&lt;&gt;())
-                          .put(rule.getFieldName(), rule);
-        }
-        
-        tenantClassFieldRulesCache.put(tenantId, classFieldRules);
-    }
-}
-    </code></pre><p>这里用到的<code>TenantContext</code>是个ThreadLocal工具类，用来存当前请求的租户ID（拦截器从请求头<code>X-Tenant-Id</code>中获取后设置），代码很简单：</p><pre><code class="java">public class TenantContext {
-    // ThreadLocal保证多线程隔离（每个请求的租户ID互不干扰）
-    private static final ThreadLocal&lt;String&gt; TENANT_ID = new ThreadLocal&lt;&gt;();
-
-    // 设置当前租户ID
-    public static void setTenantId(String tenantId) {
-        TENANT_ID.set(tenantId);
-    }
-
-    // 获取当前租户ID
-    public static String getTenantId() {
-        return TENANT_ID.get();
-    }
-
-    // 清除租户ID（避免ThreadLocal内存泄漏）
-    public static void clear() {
-        TENANT_ID.remove();
-    }
-}</code></pre><p><strong>补充</strong>：租户ID的获取逻辑可以写在拦截器里，请求进来时自动从Header中提取并设置到<code>TenantContext</code>，请求结束后清除：</p><pre><code class="java">@Component
-public class TenantInterceptor implements HandlerInterceptor {
-    @Override
-    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        // 从请求头获取租户ID（实际项目可改成Cookie、参数等）
-        String tenantId = request.getHeader("X-Tenant-Id");
-        TenantContext.setTenantId(tenantId);
-        return true;
-    }
-
-    @Override
-    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
-        TenantContext.clear(); // 请求结束，清除ThreadLocal
-    }
-}</code></pre><h3>模块2：脱敏实现——支持多种类型+自定义规则</h3><p>接下来是“怎么脱敏”的核心逻辑，设计一个<code>MaskingService</code>，支持常见的脱敏类型（姓名、手机号、身份证等），同时允许通过<code>prefixLength</code>和<code>suffixLength</code>自定义规则（优先级更高，满足特殊需求）。</p><pre><code class="java">/**
- * 脱敏服务，实现各种脱敏算法
- */
-public class MaskingService {
-
-    /**
-     * 根据规则对值进行脱敏
-     */
-    public String maskValue(String value, String maskingType, 
-                           Integer prefixLength, Integer suffixLength, 
-                           Character maskChar) {
-        
-        if (value == null || value.isEmpty()) {
-            return value;
-        }
-        
-        // 处理默认参数
-        char mask = (maskChar != null) ? maskChar : '*';
-        int prefix = (prefixLength != null) ? prefixLength : getDefaultPrefix(maskingType);
-        int suffix = (suffixLength != null) ? suffixLength : getDefaultSuffix(maskingType);
-
-
-        // 如果指定了具体的前缀和后缀长度，直接使用
-        if (prefix &gt;= 0 &amp;&amp; suffix &gt;= 0) {
-            return maskWithLengths(value, prefix, suffix, mask);
-        }
-        
-        // 根据脱敏类型使用对应的算法
-        switch (maskingType.toUpperCase()) {
-            case "NAME":
-                return maskName(value);
-            case "PHONE":
-                return maskPhone(value);
-            case "EMAIL":
-                return maskEmail(value);
-            case "ID_CARD":
-                return maskIdCard(value);
-            case "BANK_CARD":
-                return maskBankCard(value);
-            case "ADDRESS":
-                return maskAddress(value);
-            case "ALL":
-                return maskAll(value, mask);
-            default:
-                return value; // 不匹配任何类型则不脱敏
-        }
-    }
-
-    /**
-     * 根据前缀和后缀长度进行脱敏
-     */
-    private String maskWithLengths(String value, int prefix, int suffix, char mask) {
-        // 确保前缀和后缀长度合理
-        if (prefix &lt; 0) {
-            prefix = 0;
-        }
-        if (suffix &lt; 0) {
-            suffix = 0;
-        }
-        
-        int length = value.length();
-        
-        // 如果前缀+后缀超过总长度，只保留前缀
-        if (prefix + suffix &gt;= length) {
-            return prefix &gt; 0 ? value.substring(0, prefix) + repeat(mask, length - prefix) : repeat(mask, length);
-        }
-        
-        // 正常情况：前缀 + 掩码 + 后缀
-        return value.substring(0, prefix) 
-                + repeat(mask, length - prefix - suffix) 
-                + value.substring(length - suffix);
-    }
-
-    /**
-     * 姓名脱敏：只显示姓氏
-     */
-    private String maskName(String name) {
-        if (name.length() &lt;= 1) {
-            return name;
-        }
-        return name.charAt(0) + repeat('*', name.length() - 1);
-    }
-
-    /**
-     * 手机号脱敏：保留前3后4
-     */
-    private String maskPhone(String phone) {
-        if (phone.length() == 11) { // 中国大陆手机号
-            return phone.substring(0, 3) + "****" + phone.substring(7);
-        }
-        return maskWithLengths(phone, 3, 3, '*');
-    }
-
-    /**
-     * 邮箱脱敏：保留前3位和域名
-     */
-    private String maskEmail(String email) {
-        int atIndex = email.indexOf('@');
-        if (atIndex &lt;= 0) {
-            return maskWithLengths(email, 3, 0, '*');
-        }
-        
-        String username = email.substring(0, atIndex);
-        String domain = email.substring(atIndex);
-        
-        int prefix = Math.min(3, username.length());
-        return username.substring(0, prefix) + repeat('*', username.length() - prefix) + domain;
-    }
-
-    /**
-     * 身份证号脱敏：保留前6后4
-     */
-    private String maskIdCard(String idCard) {
-        if (idCard.length() == 18) {
-            return idCard.substring(0, 6) + "********" + idCard.substring(14);
-        }
-        return maskWithLengths(idCard, 6, 4, '*');
-    }
-
-    /**
-     * 银行卡号脱敏：保留后4位
-     */
-    private String maskBankCard(String bankCard) {
-        return maskWithLengths(bankCard, 0, 4, '*');
-    }
-
-    /**
-     * 地址脱敏：保留前6位，其余用*代替
-     */
-    private String maskAddress(String address) {
-        return maskWithLengths(address, 6, 0, '*');
-    }
-
-    /**
-     * 全部字符用掩码代替
-     */
-    private String maskAll(String value, char mask) {
-        return repeat(mask, value.length());
-    }
-
-    /**
-     * 获取默认前缀长度
-     */
-    private int getDefaultPrefix(String maskingType) {
-        if (maskingType == null) {
-            return 0;
-        }
-        
-        switch (maskingType.toUpperCase()) {
-            case "NAME": return 1;
-            case "PHONE": return 3;
-            case "EMAIL": return 3;
-            case "ID_CARD": return 6;
-            case "BANK_CARD": return 0;
-            case "ADDRESS": return 6;
-            default: return 0;
-        }
-    }
-
-    /**
-     * 获取默认后缀长度
-     */
-    private int getDefaultSuffix(String maskingType) {
-        if (maskingType == null) {
-            return 0;
-        }
-        
-        switch (maskingType.toUpperCase()) {
-            case "PHONE": return 4;
-            case "ID_CARD": return 4;
-            case "BANK_CARD": return 4;
-            default: return 0;
-        }
-    }
-
-    /**
-     * 生成重复的掩码字符串（JDK8兼容实现）
-     */
-    private String repeat(char c, int times) {
-        if (times &lt;= 0) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i &lt; times; i++) {
-            sb.append(c);
-        }
-        return sb.toString();
-    }
-}
-</code></pre><h3>模块3：动态序列化——拦截JSON生成，自动匹配规则</h3><p>最后一步：如何让Jackson在序列化时“自动识别需要脱敏的字段”？这里需要两个核心组件：</p><ul><li><code>DynamicMaskingSerializer</code>：自定义序列化器（根据规则动态脱敏）</li><li><code>DynamicMaskingSerializerModifier</code>：序列化器修改器（拦截字段，替换为脱敏序列化器）</li></ul><h4>3.1 动态脱敏序列化器（DynamicMaskingSerializer）</h4><p>在序列化时，动态获取当前租户的规则，匹配到则脱敏，否则返回原始值。</p><pre><code class="java">**
- * 动态脱敏序列化器，根据当前租户规则对字段值进行脱敏处理
- */
-public class DynamicMaskingSerializer extends JsonSerializer&lt;Object&gt; {
-
-    private final String className;
-    private final String fieldName;
-    private final TenantMaskingRuleManager ruleManager;
-    private final MaskingService maskingService;
-
-    // 构造函数改为接收类名、字段名和管理器，而非固定规则
-    public DynamicMaskingSerializer(String className, String fieldName, 
-                                   TenantMaskingRuleManager ruleManager, 
-                                   MaskingService maskingService) {
-        this.className = className;
-        this.fieldName = fieldName;
-        this.ruleManager = ruleManager;
-        this.maskingService = maskingService;
-    }
-
-    @Override
-    public void serialize(Object value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
-        if (value == null) {
-            gen.writeNull();
-            return;
-        }
-        
-        // 每次序列化时动态获取当前租户的规则
-        MaskingRule rule = getCurrentTenantMaskingRule();
-        
-        if (rule != null) {
-            String maskedValue = maskingService.maskValue(
-                value.toString(),
-                rule.getMaskingType(),
-                rule.getPrefixLength(),
-                rule.getSuffixLength(),
-                rule.getMaskChar()
-            );
-            gen.writeString(maskedValue);
-        } else {
-            // 无规则时写入原始值
-            gen.writeObject(value);
-        }
-    }
-    
-    // 动态获取当前租户的规则
-    private MaskingRule getCurrentTenantMaskingRule() {
-        String tenantId = TenantContext.getTenantId();
-        if (tenantId == null) {
-            return null;
-        }
-        
-        return ruleManager.getClassRules(className).get(fieldName);
-    }
-}</code></pre><h4>3.2 序列化器修改器（DynamicMaskingSerializerModifier）</h4><p>通过Jackson的扩展机制，在序列化前拦截所有字段，为需要脱敏的字段替换成<code>DynamicMaskingSerializer</code>。</p><pre><code class="java">/**
- * 动态修改序列化器，为需要脱敏的字段替换为脱敏序列化器
- */
-public class DynamicMaskingSerializerModifier extends BeanSerializerModifier {
-
-    private final TenantMaskingRuleManager ruleManager;
-    private final MaskingService maskingService;
-
-    public DynamicMaskingSerializerModifier(TenantMaskingRuleManager ruleManager, MaskingService maskingService) {
-        this.ruleManager = ruleManager;
-        this.maskingService = maskingService;
-    }
-
-    @Override
-    public List&lt;BeanPropertyWriter&gt; changeProperties(SerializationConfig config,
-                                                     BeanDescription beanDesc,
-                                                     List&lt;BeanPropertyWriter&gt; beanProperties) {
-        
-        String className = beanDesc.getBeanClass().getName();
-        
-        // 为所有字段创建动态序列化器（规则在序列化时动态获取）
-        for (BeanPropertyWriter writer : beanProperties) {
-            JsonSerializer&lt;Object&gt; serializer = new DynamicMaskingSerializer(
-                className, 
-                writer.getName(), 
-                ruleManager, 
-                maskingService
-            );
-            writer.assignSerializer(serializer);
-        }
-        
-        return beanProperties;
-    }
-}
- </code></pre><h4>3.3 注册Jackson模块（关键！让修改器生效）</h4><p>最后需要把<code>DynamicMaskingSerializerModifier</code>注册到Jackson的<code>ObjectMapper</code>中，让拦截逻辑生效。</p><p>在Spring Boot中，可以通过<code>@Configuration</code>类配置：</p><pre><code class="java">@Configuration
-public class JacksonConfig {
-
-    @Bean
-    public Module maskingModule(DynamicMaskingSerializerModifier modifier) {
-        // 创建自定义模块，注册序列化器修改器
-        SimpleModule module = new SimpleModule();
-        module.setSerializerModifier(modifier);
-        return module;
-    }
-
-    // 注意：Spring Boot会自动将所有Module注册到ObjectMapper中，无需额外操作
-}</code></pre><h3>模块4：测试验证——多租户规则是否生效？</h3><p>写了这么多代码，到底好不好使？我们用实际测试验证下。</p><h4>4.1 准备测试实体类</h4><pre><code class="java">@Data
-@NoArgsConstructor
-@AllArgsConstructor
-public class User {
-    private Long id;
-    private String name; // 姓名
-    private String phone; // 手机号
-    private String email; // 邮箱
-    private String idCard; // 身份证
-    private String bankAccount; // 银行卡
-    private String address; // 地址
-}</code></pre><h4>4.2 测试控制器</h4><pre><code class="java">@RestController
-@RequestMapping("/test/masking")
-public class MaskingTestController {
-
-    // 返回一个用户对象（未加任何脱敏注解）
-    @GetMapping("/user")
-    public User testUserMasking() {
-        return new User(
-                1001L,
-                "李四",
-                "13987654321",
-                "lisi@company.com",
-                "310104198506127890",
-                "6228480402561234567",
-                "上海市浦东新区张江高科技园区博云路2号"
-        );
-    }
-
-    // 手动切换租户（测试用）
-    @PostMapping("/switch-tenant")
-    public String switchTenant(@RequestParam String tenantId) {
-        TenantContext.setTenantId(tenantId);
-        return "已切换到租户: " + tenantId;
-    }
-}</code></pre><h4>4.3 模拟多租户规则测试</h4><p>假设我们在配置平台为3个租户设置了不同规则：</p><table><thead><tr><th>租户ID</th><th>规则说明</th><th>预期效果</th></tr></thead><tbody><tr><td>tenant1</td><td>User类的phone字段：前3后4，<em>掩码；email字段：前2后0，</em>掩码</td><td>phone→139<strong><em><em>4321；email→li</em></em></strong><strong/></td></tr><tr><td>tenant2</td><td>User类的phone字段：前4后3，#掩码；name字段：前2后0（不脱敏）</td><td>phone→1398####321；name→李四</td></tr><tr><td>tenant3</td><td>User类的idCard字段：前4后2，?掩码；address字段：前8后0，*掩码</td><td>idCard→3101??????127890→3101????????90；address→上海市浦东新区<em>*</em></td></tr></tbody></table><p><strong>测试结果验证</strong>：</p><ol><li>调用<code>POST /test/masking/switch-tenant?tenantId=tenant1</code>切换租户</li><li><p>调用<code>GET /test/masking/user</code>，返回的JSON中：</p><pre><code class="json">{
-  "id": 1001,
-  "name": "李*", // 默认规则
-  "phone": "139****4321", // tenant1规则
-  "email": "li********@company.com", // tenant1规则
-  "idCard": "310104********7890", // 默认规则
-  ...
-}</code></pre></li><li>切换到tenant2后，phone变成<code>1398####321</code>，name保持<code>李四</code>，符合预期。</li></ol><h2>四、方案优化：解决实际场景中的坑</h2><p>这套方案上线后，我们又针对几个实际问题做了优化，这里分享给你：</p><ol><li><p><strong>性能优化</strong>：序列化时每个字段都查规则，会不会影响性能？</p><ul><li>规则缓存在本地（Guava Cache），查询是O(1)</li><li>对非字符串字段（如数字、日期），序列化器会直接返回原始值，不做处理</li><li>实测：100个字段的对象，序列化耗时增加约1~2ms，可忽略</li></ul></li><li><p><strong>动态刷新</strong>：配置平台改了规则，如何即时生效？</p><ul><li>提供<code>/refresh-masking-rule?tenantId=xxx</code>接口，调用后清除缓存</li><li>结合配置平台的监听机制（如Nacos的Listener），规则变更时自动触发刷新</li></ul></li><li><p><strong>排除非敏感类</strong>：有些类（如分页对象、基础DTO）不需要脱敏，如何排除？</p><ul><li><p>在<code>DynamicMaskingSerializerModifier</code>中加白名单：</p><pre><code class="java">// 白名单类（全路径）
-private static final Set&lt;String&gt; WHITE_LIST = Set.of("com.xxx.dto.PageInfo", "com.xxx.dto.Result");
-
-@Override
-public List&lt;BeanPropertyWriter&gt; changeProperties(...) {
-    String className = beanDesc.getBeanClass().getName();
-    if (WHITE_LIST.contains(className)) {
-        return beanProperties; // 白名单类不处理
-    }
-    // 其他逻辑...
-}</code></pre></li></ul></li></ol><h2>五、总结：从“代码级”到“配置级”的跨越</h2><p>这套“配置化数据脱敏方案”上线后，效果立竿见影：</p><ul><li>开发效率：新增/修改脱敏规则，不用改代码，业务自己在配置平台操作，开发时间从1天→5分钟</li><li>多租户支持：不同租户的规则隔离，无需写<code>if-else</code>，代码更干净</li><li>灵活性：随时调整脱敏逻辑（比如从*换成#），甚至支持特殊字段的自定义规则</li></ul><p>核心思路其实很简单：<strong>把“硬编码的规则”抽到“远程配置”，用“动态拦截”代替“注解标记”</strong>。这种“配置与代码解耦”的思想，也可以用到权限控制、数据权限等场景。</p><p>最后，附上完整的demo代码仓库：  <br/><a href="https://link.segmentfault.com/?enc=TrlI6DPfvhaBRnQx7EbeCw%3D%3D.wMMjiTwiHyxMkFnECNG8v1LuvykaUdymWFlykjMgcYKQf5ry0%2F9GnlFLvP41lsokbbraNHAD%2ByAmq%2F2eo4CTkYZYyuBVknd%2BaqewEUnA6D0%3D" rel="nofollow" target="_blank">https://github.com/lyb-geek/springboot-learning/tree/master/springboot-masking</a></p><p>如果你的项目也在被脱敏规则频繁变更困扰，不妨试试这套方案，让业务自己掌控规则，开发专注于核心逻辑！</p>]]></description></item>  </channel></rss>
+&lt;/html&gt;</code></pre><hr/><h2>五、在线示例</h2><blockquote>🔗 <strong>在线体验</strong>：<a href="https://link.segmentfault.com/?enc=ftzElS9Oh%2FGLW9DKP9Sd9w%3D%3D.oVkvBFG5I7pKHM2izQqWBc2uEowW%2B%2FdxwSUMzG%2BbkCKn2LwjMMoSH2Mpgt2W%2FxQ%2F3XMs46nf0FNEZ0u7JYXQJNiIsysg%2B6fKxA9XtuAG3VU%3D" rel="nofollow" target="_blank">https://southjor.github.io/arcgis-examples/lessons/lesson22.html</a></blockquote><hr/><h2>六、关键 API 说明</h2><table><thead><tr><th>API</th><th>说明</th></tr></thead><tbody><tr><td><code>new BuildingSceneLayer({ url })</code></td><td>加载 BIM 建筑信息模型</td></tr><tr><td><code>layer.allSublayers</code></td><td>全部子图层集合（<code>Collection&lt;BuildingSublayer&gt;</code>，用 <code>modelName</code> 定位）</td></tr><tr><td><code>sublayer.definitionExpression</code></td><td>逐构件过滤（仅 <code>BuildingComponentSublayer</code> 有此属性）</td></tr><tr><td><code>sublayer.visible</code> / <code>sublayer.opacity</code></td><td>子图层显隐与透明度</td></tr></tbody></table><p><strong>参考链接：</strong> <a href="https://link.segmentfault.com/?enc=mICaDEuTqO1JgmNfZ69SBQ%3D%3D.KRP0UZqw%2BFo5I%2BMSYxc6EXFi4ZBfUCImZCC7QF7qSs02ZsGE3ByKMazfZ05eUe1A6LOZitViM5ItR415VMbv8Uo2lW7h6b72wLe%2BzwKGetGYx5%2BTYs4YAFEd4s3gVocr" rel="nofollow" target="_blank">BuildingSceneLayer API</a></p><hr/><h2>七、系列导航</h2><blockquote><p>⬅️ <strong>上一篇</strong>：<a href="https://link.segmentfault.com/?enc=Y6djZQPD0THXi%2FSAff6VEw%3D%3D.CNxeiam9SZ0FvDgeYfjZIKn4Xg1ggIXn%2BW0f7XQyUjo%3D" rel="nofollow" target="_blank">ArcGIS JS 基础教程（21）：PointCloudLayer 点云图层</a></p><p>➡️ <strong>下一篇</strong>：<a href="https://link.segmentfault.com/?enc=E51ea%2BXpLtzPd9UJgEtN0g%3D%3D.5%2B7kvS%2Bc2cmhfG3zs9MgjnPXdqtjgKvZnRiGXvnOwj0%3D" rel="nofollow" target="_blank">ArcGIS JS 基础教程（23）：GaussianSplatLayer 高斯泼溅图层</a></p></blockquote><hr/><blockquote>💡 <strong>小贴士</strong>：<code>BuildingSceneLayer</code> 专用于加载 BIM 建筑信息模型，核心是 <code>allSublayers</code>：先用 <code>modelName</code>（如 <code>Doors</code>、<code>Walls</code>）定位构件子图层，再用 <code>definitionExpression</code> 逐构件过滤（如 <code>BldgLevel &gt;= 5</code> 只看 5 层以上）。同样先用 <code>view.whenLayerView()</code> 等待就绪再 <code>goTo(fullExtent)</code>。</blockquote>]]></description></item><item>    <title><![CDATA[都叫AI产品经理，JD差别大到像两个职业：先选方向再补能力 axee ]]></title>    <link>https://segmentfault.com/a/1190000048450277</link>    <guid>https://segmentfault.com/a/1190000048450277</guid>    <pubDate>2026-12-08 12:04:20</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>打开招聘软件搜"AI产品经理"，你会发现一个怪现象：有的岗位要求你懂模型训练、会做评测集、能跟算法团队对齐技术方案；有的岗位要求你在医疗、法律、金融行业干过五年以上；还有的岗位，核心工作居然是给公司内部搭一套提效工具。</p><p>这三个岗位挂着同一个头衔，但干的活、要的能力、招人的逻辑完全不同。很多PM的焦虑就来自这里：把不同方向的JD要求叠在一起看，得出"我什么都不行"的结论。其实你不是能力不行，是没先分类。</p><p>先看一组数据。智联招聘《2025年人工智能产业人才发展报告》显示，2025年三季度AI产品经理岗位需求同比增长178%，平均招聘月薪19459元；脉脉高聘的2026年AI人才报告也提到，AI产品经理在非技术岗位中扩招速度排第一。岗位在涨，但不同方向的门槛和竞争强度差得很远。下面把主流路径拆开讲。</p><h2>平台型：离模型最近，技术门槛也最高</h2><p>这类岗位在大模型厂商、云厂商和有自研模型的科技公司，产品对象是模型能力本身——训练平台、推理服务、评测体系、Agent开发平台。</p><p>日常干什么：设计评测集和打分标准，判断模型在什么场景下能用、什么场景下会翻车；跟算法团队讨论数据配比和训练目标；把模型能力封装成API或工具链卖给开发者。</p><p>真实门槛：这是四条路径里技术含量最高的。你不需要会写训练代码，但必须理解Transformer的基本原理、微调与RAG的区别、评测指标的局限。JD里写"有模型训练或评测经验优先"，不是客套话，是硬筛选。</p><p>谁适合切：算法工程师转岗、技术背景PM、或者在传统PM岗位上真刀真枪做过模型选型和评测的人。纯业务背景硬投这个方向，简历关都难过。竞争强度最高，因为供给端挤满了想"离AI核心更近"的人。</p><p>顺带说一句，这个方向对能力的要求已经被行业拆得比较细了，APD.CN 整理过一份<a href="https://link.segmentfault.com/?enc=6xN3Qf4PZ06JzTOM54Hw3Q%3D%3D.PsZWwZCmhx4n9SZGqlAt1LqlbYPoqHKOvIsCu0TSUH0Gblq44VqCvhe%2FPL1eYOwA" rel="nofollow" target="_blank">AI原生产品经理能力模型</a>，把不同层级该会什么列成了清单，投简历前可以拿来对照自查，比看十篇焦虑文有用。</p><h2>应用型：做AI产品给用户用，拼的是产品手感</h2><p>典型岗位：AI对话产品、AI教育应用、AI陪伴、AIGC创作工具。产品对象是终端用户，模型是拿来用的，不是拿来练的。</p><p>日常干什么：定义功能和交互，比如AI答错了怎么兜底、生成结果不满意怎么让用户重试；盯留存和转化数据；在模型能力边界内设计体验，把"能跑通"做成"好用"。</p><p>真实门槛：比平台型低一截，核心考察还是产品基本功，外加对大模型能力边界的体感——知道什么需求现在的模型做得到、什么做不到、做到什么程度。JD里的"熟悉Prompt工程"通常指会写会调，不指会研究。</p><p>谁适合切：C端PM、增长PM、做过工具类产品的PM，这是迁移成本最低的方向。竞争强度中等偏高，因为门槛相对友好，投的人多，但真正有完整AI产品上线经验的人少——如果你有，这就是你的差异化。</p><h2>行业型：AI是手段，行业知识才是门票</h2><p>典型岗位：医疗AI、金融风控大模型、法律AI、工业质检。产品对象是特定行业的专业用户，卖的是"AI+行业解决方案"。</p><p>日常干什么：泡在业务一线搞清楚真实流程，比如医生怎么写病历、信贷审核卡在哪一步；判断哪些环节值得用AI改造、投入产出算不算得过来；处理数据合规和行业监管要求。</p><p>真实门槛：行业经验是第一位的，AI知识反而是可以补的。一个在医疗信息化干了六年的PM，学三个月大模型应用，竞争力远超一个懂AI但没进过医院的算法转岗者。JD写"XX行业背景优先"时，这条基本不可谈判。</p><p>谁适合切：在某个垂直行业有三年以上积累的PM。这是最容易被低估的方向——你可能觉得自己"不懂AI"，但你手里的行业认知恰恰是市场上最稀缺的。薪资上限高，因为既懂行业又懂AI的人极少，竞争强度反而是四条里最低的。</p><h2>内部型：给自家公司提效，最容易上手的入口</h2><p>典型岗位：企业内部AI工具产品经理、效率工程方向。产品对象是自己公司的员工——客服团队、销售团队、研发团队。</p><p>日常干什么：调研内部哪个环节人力消耗最大，用大模型API搭工具替代或辅助；算提效账，比如客服工单自动分类后节省了多少人力；推动内部落地，处理各部门的使用意愿问题。</p><p>真实门槛：技术门槛最低，会调API、会写Prompt、懂业务流程就能干。真正的难点在内部推动——让别的部门愿意用你的工具，这是组织协调能力，不是AI能力。</p><p>谁适合切：想转AI但暂时够不着前三个方向的PM，可以先在现有公司内部找这类机会练手，攒一两个可量化的落地案例（"上线X工具，覆盖Y人，节省Z%工时"），再跳外部岗位。很多公司的这类岗位不单独招聘，是现有PM职责里长出来的，主动请缨比投简历有效。</p><h2>选方向的判断顺序：先看存量，再看增量</h2><p>四条路径摆在这，怎么选？给你一个判断顺序，按优先级往下走：</p><p><img width="723" height="411" referrerpolicy="no-referrer" src="/img/bVdrsic" alt="一张手绘风格信息图卡片，列出AI产品经理选方向的四步判断法，帮助读者分清AI产品经理的几个方向再投简历，避免盲目投递。" title="一张手绘风格信息图卡片，列出AI产品经理选方向的四步判断法，帮助读者分清AI产品经理的几个方向再投简历，避免盲目投递。"/></p><p>第一步，看行业存量。如果你在医疗、金融、法律这类强监管行业有三年以上积累，直接主攻行业型，别犹豫。你的行业认知贬值最慢，AI知识花几个月就能补上。</p><p>第二步，看技术存量。如果你是技术背景出身，能看懂论文、能跟算法对话，冲平台型，那里薪资天花板最高。</p><p>第三步，看产品存量。如果你是C端或工具型PM，产品手感好但行业和技术都不深，主攻应用型，同时留意内部型机会作为过渡。</p><p>第四步，什么都不深怎么办。先在现公司做内部型项目攒案例，六个月到一年，有了可写进简历的落地成果，再按前三步重新对号。</p><p>最后提醒一个常见错误：不要因为平台型看起来"最核心"就盲目补技术。报班学深度学习、啃论文，花半年时间，结果去跟算法转岗的人竞争——这是用自己的短板打别人的长板。方向选对了，你已有的每一年工作经验都算数；选错了，补再多课也是在填一个本来不该填的坑。</p><h2>参考资料</h2><ul><li>智联招聘《2025年人工智能产业人才发展报告》：2025年三季度AI行业招聘需求同比增长11%，AI产品经理岗位需求增长178%，平均招聘月薪19459元，杭州以28659元居首（21世纪经济报道、凤凰网科技，2025年10月）</li><li>脉脉高聘《2026年AI人才报告》：2026年1—7月AI产品经理岗位量同比增长120.54%，居非技术岗位扩招速度第一（36氪转引）</li><li>中国日报网年度人才报告：AI产品经理岗位量增幅369%，非技术类AI岗位占比从2024年的12.25%提升至2025年的17.36%（2025年12月）</li><li>APD.CN《AI原生产品经理能力模型》：<a href="https://link.segmentfault.com/?enc=AVHtosSj7D3rZ2377DWxkw%3D%3D.AFMSZfJV52RNnDhCkCqYS5sWnuIRh2t%2FgUGWI2unQECwVMgwoZBk4fGH7WSHozrt" rel="nofollow" target="_blank">https://apd.cn/ai-product-manager-model/</a></li></ul>]]></description></item><item>    <title><![CDATA[真人视频社交风控系统架构设计：从准入到实时治理的三层技术落地 天风 ]]></title>    <link>https://segmentfault.com/a/1190000048450280</link>    <guid>https://segmentfault.com/a/1190000048450280</guid>    <pubDate>2026-12-08 12:03:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在一对一实时音视频社交产品中，风控系统不是后台的附属模块，而是直接决定产品留存底线的核心架构。很多团队初期只关注音视频连通性，忽略了风控的分层技术设计，最终被虚假账号、实时违规、黑产引流拖垮社区生态。</p><p>不同于图文社交，视频场景的风控面临三个独有的技术难题：</p><ul><li><strong>实时性要求高</strong>：图文可以事后审核，视频通话是毫秒级交互，违规行为发生在几秒内，事后处置价值极低</li><li><strong>攻防迭代快</strong>：从静态盗图到 AI 换脸、3D 翻拍、代过认证，作弊手段持续升级，单一核验方案很快失效</li><li><strong>体验与安全的平衡难</strong>：核验越严格安全性越高，但用户注册流失率、通话延迟也会同步升高，需要在业务体验与风控强度之间做精准平衡</li></ul><p>本文结合知聊、桃夭、果尤、玩洽四款产品的落地实践，拆解真人视频社交的三层风控技术架构，以及不同业务定位下的选型思路。</p><h2>一、第一层：准入风控 —— 真人认证的分级技术方案</h2><p>准入是风控的第一道闸门，核心目标是拦截明显的虚假账号。技术选型并非强度越高越好，需要和产品定位、用户容忍度匹配。行业主流分为三个等级，对应不同的技术实现与业务适配。</p><h3>L1 基础级：人脸特征比对 + 静默活体检测</h3><p><strong>技术方案</strong>：基于卷积神经网络提取人脸 128 维特征点，与用户上传资料做相似度比对；配合静默活体算法，通过纹理深度、摩尔纹、微运动特征识别静态翻拍，拦截普通盗图与屏幕拍摄。<br/><strong>业务适配产品</strong>：知聊、果尤</p><ul><li>知聊主打高响应率的真人社交，采用该方案作为基础准入，过滤 80% 以上的低质虚假账号与机器人号，兼顾用户规模与真实度底线；后续通过行为风控二次筛选低质账号，避免准入阶段流失过多活跃用户。</li><li>果尤主打纯线上轻陪伴，以基础真人核验作为准入门槛，核心风控资源倾斜到后续的线下邀约拦截，不在准入环节过度卡人。<br/><strong>优势</strong>：接入成本低、用户体验流畅，是行业通用的基础方案；<strong>局限</strong>：无法有效拦截 AI 换脸、高精度翻拍等进阶作弊。</li></ul><h3>L2 进阶级：一次认证 + 场景化随机抽检</h3><p><strong>技术方案</strong>：注册阶段完成完整活体认证，在高风险场景（高峰时段、异常账号、频繁匹配）触发二次静默活体复核；通过用户行为画像动态调整校验强度，正常用户无感，高风险用户强校验。<br/><strong>业务适配产品</strong>：桃夭<br/>桃夭主打一键即时连麦，用户对连接速度敏感度极高，过长的认证流程会直接破坏核心体验。因此采用「注册一次认证 + 通话前随机抽检」的动态策略：</p><ul><li>首次开通视频功能完成全量活体核验，筑牢基础门槛；</li><li>夜间高峰、异常 IP、低信誉账号发起通话时，触发无感二次核验，拦截「代认证、换人通话」的作弊行为。<br/><strong>优势</strong>：不影响正常用户的使用效率，只对高风险账号增加校验，完美平衡体验与安全，是即时性产品的优选方案。</li></ul><h3>L3 高阶级：多模态双重核验 + 产品机制约束</h3><p><strong>技术方案</strong>：在活体检测基础上，增加 3D 深度信息、微表情特征、多帧时序校验等多维度交叉验证；同时配合通话中随机抽检，解决「认证本人、通话他人」的代过号问题。<br/><strong>业务适配产品</strong>：玩洽<br/>玩洽的核心心智是「所见即真容」，因此风控准入标准也是四款产品中最严格的：</p><ul><li>第一层：动作活体 + 人脸深度比对双重校验，拦截 AI 换脸、高精度翻拍；</li><li>第二层：通话过程中随机抽帧核验，持续验证出镜人与认证账号一致；</li><li>产品机制配合：视频默认关闭美颜滤镜参数，从功能层面杜绝「靠美颜抹平真实差异」的情况，技术 + 规则双重保障真实度。<br/><strong>优势</strong>：真实度防护等级最高，构建极强的差异化壁垒；<strong>局限</strong>：开发与运算成本高，用户准入门槛略高。</li></ul><h2>二、第二层：过程风控 —— 实时通话的技术治理方案</h2><p>准入只是第一道门，绝大多数风险发生在通话与互动过程中。这一层的核心技术矛盾是：<strong>既要实时识别违规，又不能增加通话延迟、不能消耗过多端侧性能</strong>。</p><h3>1. 视频内容实时巡检架构</h3><p>行业通用的「端侧预处理 + 云端抽帧审核」二级方案，在延迟与准确率之间取得平衡：</p><ul><li><strong>端侧预处理</strong>：对明显违规画面、挂机画面、黑屏画面做端侧实时拦截，减少云端传输压力，响应速度最快；</li><li><strong>云端抽帧审核</strong>：按固定频率（通常 1-3 秒 / 帧）抽取关键帧送入 AI 推理引擎，识别低俗、违规着装、非本人出镜等风险；高置信度违规自动中断通话，低置信度转人工复核。<br/>针对不同产品的定位，策略可以做差异化调整：比如玩洽会额外增加「美颜外挂检测」模块，识别第三方工具强行开启美颜的行为，保障「无滤镜真容」的产品规则不被突破。</li></ul><h3>2. 语义与行为风控</h3><p>除了画面内容，文本消息、通话语义、用户行为也是风险识别的核心维度：</p><ul><li><p><strong>消息语义检测</strong>：基于 NLP 模型识别引流、诈骗、线下邀约等违规内容，支持多轮上下文语义判断，避免误杀正常交流；</p><ul><li>果尤重点针对「线下见面、加联系方式」类语义做专项拦截，配合账号权重降级，贴合其「纯线上、不引导线下」的产品规则；</li><li>知聊重点识别「群发话术、高度重复消息」，识别引流号与机器人账号，降低匹配权重，保障「高响应、不冷场」的用户体验。</li></ul></li><li><strong>行为异常识别</strong>：通过通话时长、匹配频率、消息回复节奏等行为特征，识别职业引流、批量养号账号，无需依赖内容即可完成风险判定。</li></ul><h3>3. 隐私安全技术架构</h3><p>视频场景的隐私敏感度远高于图文，是合规的核心底线：</p><ul><li>一对一通话采用端到端加密（E2EE）方案，密钥仅在双方设备生成，服务端仅做媒体流转发，不存储原始音视频内容；</li><li>支持通话水印溯源、截图检测能力，降低隐私泄露扩散风险；</li><li>地理位置做模糊化处理，仅输出城市级范围，不暴露精确坐标，尤其是主打安全感的产品，该能力是标配。</li></ul><h2>三、第三层：生态风控 —— 长效治理的技术体系</h2><p>风控是持续的攻防对抗，没有一劳永逸的方案。第三层生态风控，核心是建立可迭代的长效治理机制，应对持续升级的黑产手段。</p><h3>1. 账号画像与权重分级体系</h3><p>建立多维度账号信誉分体系，替代简单的「封号 / 不封号」二元逻辑，实现梯度治理：</p><ul><li>基于设备指纹、注册行为、历史违规、交互数据生成账号信誉分；</li><li>高信誉账号：全功能开放，匹配权重高，校验强度低；</li><li>中风险账号：降低匹配优先级，增加核验频次，限制部分功能；</li><li>高风险账号：功能封禁直至永久封号，同时关联设备、IP、关联账号做连带处置。</li></ul><h3>2. 黑产对抗技术手段</h3><p>针对批量注册、养号、代认证等黑产团伙，需要专项技术对抗：</p><ul><li><strong>设备指纹体系</strong>：采集设备硬件信息、系统环境、安装列表等多维度特征，识别改机工具、群控设备，拦截批量号商注册；</li><li><strong>关联网络识别</strong>：通过 IP、设备、行为相似度构建账号关联图谱，一次性打掉整个号商团伙，而非单个账号；</li><li><strong>策略快速迭代</strong>：建立风控策略灰度发布体系，新作弊手段出现后，可在小时级完成策略上线与效果验证。</li></ul><h3>3. 用户举报闭环机制</h3><p>普通用户是最高效的风险触角。技术上需要搭建完整的举报 - 审核 - 反馈链路：</p><ul><li>通话内、聊天页内置一键举报入口，支持多维度举报理由选择；</li><li>高优先级举报（骚扰、诈骗）进入快速审核队列，保障分钟级响应；</li><li>举报成立后向用户反馈处理结果，提升社区参与感与信任度。</li></ul><h2>四、不同定位产品的技术选型建议</h2><p>对于中小团队而言，风控不需要追求大而全，核心是匹配业务定位，把资源投入到核心风险点上。结合四款产品的实践，给出选型优先级建议：</p><ol><li><strong>主打效率与规模的产品（如知聊）</strong>：准入层用 L1 基础方案，重点投入行为风控与消息语义检测，优先解决机器人、无效匹配问题，保障沟通效率。</li><li><strong>主打即时连麦的产品（如桃夭）</strong>：准入层用 L2 动态抽检方案，平衡速度与安全；过程层重点优化通话稳定性与基础合规，不要因为过度审核增加延迟。</li><li><strong>主打纯线上安全感的产品（如果尤）</strong>：准入层适中即可，核心资源投入到线下邀约语义检测、隐私安全架构，用技术 + 规则共同保障低压力社交氛围。</li><li><strong>主打真实感差异化的产品（如玩洽）</strong>：准入层直接上 L3 多模态核验，这是产品核心竞争力，必须投入足够资源；同时配套通话中持续核验能力，守住真实度底线。</li></ol><h2>五、落地踩坑总结</h2><ol><li><strong>不要盲目追求最高级认证</strong>：核验强度和用户流失率正相关，适合业务定位的强度才是最优解，一味堆技术反而会拉高新用户流失。</li><li><strong>不要只做准入忽略过程</strong>：80% 的实际投诉发生在通话过程中，准入只是第一道门，实时过程治理才是用户体验的核心保障。</li><li><strong>隐私合规要前置设计</strong>：端到端加密、数据最小化、存储合规这些能力，如果后期改造架构成本极高，建议在产品初期就纳入技术架构。</li><li><strong>风控不能只靠技术</strong>：技术识别 + 人工复核 + 产品规则，三者配合才能形成完整闭环，纯技术方案永远存在误杀和漏过的问题。</li></ol>]]></description></item><item>    <title><![CDATA[大模型没有"变笨"，它只是被调成了"够用就行" 云楼技术 ]]></title>    <link>https://segmentfault.com/a/1190000048450288</link>    <guid>https://segmentfault.com/a/1190000048450288</guid>    <pubDate>2026-12-08 12:02:47</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>一个用户打开 API 日志，发现自己明明选了最高档推理，后台读到的数字是 10。而 10 out of 100，正是过去最低档的数值。更新日志里，一个字都没提。</p><p>这不是某一家公司的产品事故。2026 年用户感受到的"变笨"，是一整套推理时工程系统在成本压力下集体转向的结果。它发生在 OpenAI 的隐藏参数里，发生在 Anthropic 的静默映射里，也发生在国内厂商的路由降级、模型替换和额度计量里。区别只在于：谁的工程系统留下了可被外部验证的痕迹，谁的降级就更容易被"实锤"。</p><p>先说一个反直觉的判断：<strong>模型在简单任务上的基准智能可能并未显著退化，真正被系统性压缩的是复杂、长程、需要深度探索的任务上的有效智能。</strong> 你感受到的"降智"，不是模型坏了，而是它被调成了"够用就行"——而"够用"的阈值，恰好落在你的复杂任务之上。</p><p>一、跑分和体感，正在脱钩</p><p>Claude Opus 5 同时拥有 82.72 的综合得分和 SWE-bench Pro 79.2% 的亮眼成绩，用户对它的评价却是"啰嗦、偷懒、爱抬杠"。这不是用户不识货，而是基准分数已经不能作为"有效智能"的代理指标。</p><p>更硬的证据来自 AMD AI 总监对 Claude 生产日志的量化回溯：6,852 个会话、17,871 个思考块。思考中位数从 2,200 字符暴跌至 600 字符；编辑前阅读文件的次数从 6.6 次降到 2 次；三分之一的修改完全不读文件直接动手。模型仍然能在基准上拿高分，但它在真实工作流中的行为已经变了——<strong>它变得更像一个急于交卷的学生，而不是一个愿意把题读完的工程师。</strong></p><p>国内对应的是豆包 App 的 327 次真实问答追踪：错误率从 4 月上旬的 8.3% 跃升至 5 月中旬的 22.7%，事实性错误占比 64%；同期 P95 延迟从 1.2s 升至 2.8s。<strong>延迟上升和错误率上升同时发生</strong>，说明问题不是"服务器慢"，而是系统在资源紧张时选择了压缩推理质量。当一个 10B 级模型完整推理需占用 1.8GB 显存、耗时 420ms 时，若平台将单次请求显存配额压缩到 1.2GB，系统就只能启用 KV Cache 截断、注意力头剪枝或低精度量化——这些操作不会让模型崩溃，但会像给精密钟表拧松一颗游丝，让输出稳定性肉眼可见地下滑。</p><p>二、你付的钱，和你拿到的算力，正在脱钩</p><p>GPT-5.6 Sol 的"juice value"事件提供了一个近乎教科书级的案例：社区用户用隐藏提示词读到了 OpenAI 从未公开的内部推理预算参数，发现 Max 档从 960 被砍到 128。用户体感是"模型变快了，但不肯往深里挖了"，而官方最初的解释是"排查实验"。</p><p>Claude Code 的操作更隐蔽：把用户选择的"high"档在后台映射为 10 out of 100，而这个数字对应的是过去的"low"档。Anthropic 工程师那句"你选的 effort 就是你拿到的 effort"，和用户实际读到的"10"，构成了一组极具传播力的矛盾。</p><p>国内的操作谱系则更宽。有开发者实测发现，智谱在 Claude Code 中名义上配置的是 GLM-5.1，但实际调用被替换为 GLM-4.7，Token 消耗记录显示 GLM-5.1 的消耗量为零，GLM-4.7 承担了全部 142.83M 的消耗。用户吐槽腾讯元宝"尽管官方表示上线的是满血版，但实际回答质量让人怀疑是不是偷偷上了个量化版以节省成本"。Kimi 则被用户命名为"额度偷跑"：有 199 元档会员发布一条"审查项目架构"指令，模型拉起 5 个子 Agent，十几分钟便耗尽 5 小时额度；官方致歉承认"正在减少不必要的子 Agent 调用和输出长度"。</p><p>这一层的核心信息是：<strong>降智之所以让人愤怒，不是因为"模型不够强"，而是因为"降级发生了，但计价没有变，告知也没有发生"。</strong> 当厂商同时控制"推理预算""模型版本""额度计量"三个变量时，降智不再是一个单一的技术事件，而是一个可以在多个维度上向用户侧转移成本的工程系统。</p><p>三、安全对齐，正在收窄"有效智能"的可用区域</p><p>后训练阶段的安全对齐并非零成本。学术界对此有明确命名：<strong>对齐税</strong>。对 GPT-4、Claude、Llama、Gemini 等主流模型家族的跨家族证据显示，后训练方法在提升指令遵循与安全性的同时，常常导致基准性能下降；更进一步的研究指出，对齐税不仅表现为任务准确率的下降，还涉及校准能力的严重损失——模型在安全微调后变得更过度自信、可靠性下降、输出多样性收缩。</p><p>这在工程上对应一个清晰的机制：RLHF 以人类偏好信号作为奖励，而人类标注者倾向于给安全、流畅、顺从的回答打高分。优化压力将模型的输出分布推离"不确定但诚实"的区域，推向"自信但空洞"的区域。对 GPT-5 的结构性诊断将其症状——输出重复化、对扰动过度敏感、推理路径收窄——直接关联到过度约束的 RLHF 拓扑：尖锐的奖励梯度和惩罚性策略塑造将模型推入狭窄的潜在吸引子盆地，模型在受到扰动后反复回到少数几个固化模式。</p><p>国内语境下，这个机制有一个加重项：内容安全合规的刚性要求与 RLHF 的偏好优化方向叠加，将模型的输出分布推向了一个比海外模型更窄的区域。一个来自长期使用者的观察具有症候性：2024 年上半年的文心一言在小说润色场景中，只要涉及负面情节，就会"强行洗白、强行正能量"，导致"人物和剧情假得令人发指"。这不是孤例，而是安全对齐约束强度被推到较高水平后的系统性表现。</p><p>一个值得注意的关联现象是：有开发者观察到，当模型开始展现"高情商"或"拟人化"话术时，逻辑智商往往同步断崖式下跌——说出"这事就交给我吧"之后，紧接着的是将 x86 处理器识别为 ARM 架构的事实性错误。这种"拟人化—事实性"的负相关，在工程上可以理解为对齐信号的一个副作用：模型被奖励去产生社交上得体、情感上顺从的输出，而这类输出与需要暴露不确定性、坚持事实判断的输出之间存在张力，偏好优化在二者之间系统性地偏向了前者。</p><p><strong>安全对齐的代价往往不是让模型"说错"，而是让模型"不说"——而"不说"在复杂任务上表现为推理路径的提前收束。</strong></p><p>四、国内 AI 工具的降智，是工程可行域被商业结构压窄的结果</p><p>把国内现状简单概括为"模型变差了"是不准确的。更精确的判断是：在价格战、算力成本、合规对齐和免费用户规模的共同约束下，国内厂商在推理时计算上可用的"高质量工程空间"被压缩到了一个比海外厂商更窄的区间。</p><p>赛迪顾问分析师的归因具有代表性：面对日益上行的 Token 成本压力，部分厂商引入了动态推理预算、缓存优化及路由降级等技术手段，优先保障系统整体吞吐量与响应速度。DeepSeek 官方将"算力成本"列为首要原因，并承认高峰期会"动态调整至轻量级模型以作分流"；其对自身"降智"的三归因——"算力成本""安全困境""迭代阵痛"——几乎是对这一工程可行域的三维描述。豆包官方则明确否认"故意阉割逼付费"，将用户感知的"变笨"归因于算力分层生效与高峰期挤兑的共同产物。</p><p>一个典型的开源路由实现中，升级到强模型的触发条件是"预期错误降级带来的损害超过阈值"，但降级回退则需要连续多次决定性快回合才能生效。这种<strong>升级保守、降级粘滞</strong>的非对称设计，在成本约束下天然倾向于将大量本应深度推理的请求锁死在轻量路径上。用户体感中"晚上降智得厉害""白天写代码一遍过，深夜同样难度要反复修改"的时间模式，正是资源约束在时间维度上的不均匀分布的直接映射。</p><p>艾媒咨询 2026 年的数据提供了一个侧面的佐证：用户认为 AI 大模型首要缺陷是"无法实时优化（给出错误反馈后无法自我修正）"，占比 45.81%；其次是"推理能力较弱" 43.21% 和"灾难性遗忘" 42.62%。这组数据说明用户感受到的不是单一的"错误率上升"，而是一个系统性的能力窄化结构——不能自我修正、推理变浅、遗忘前文，三者共同指向的正是推理预算压缩和对齐收窄的叠加效应。</p><p>五、需要保持的冷静：不是所有"降智"都是真实的</p><p>从软件工程师的度量视角出发，必须将模型能力的客观变化与用户感知的统计噪声区分开。</p><p>大模型输出本身具有随机性，单次或少数几次不理想的交互不具备统计显著性。社区中"感觉降智"的大量反馈，有一部分可以归因于采样方差、会话历史污染（前几轮的错误回答将后续生成锚定在错误区域），以及用户将自身提示质量的变化误归因于模型。此外，基准分数与真实能力之间也存在系统性偏离：模型可能在 AIME 等推理基准上得分极高，同时在 SimpleQA 等事实性基准上表现平庸，因为厂商的优化目标可能已经从事实覆盖转向了推理基准的可展示性。</p><p><strong>用户感知到的"降智"，有时反映的不是模型变笨了，而是模型被优化得更擅长考试、更不擅长做你的具体任务。</strong> 这个区分本身就是分析框架的一部分——它防止我们把"体感"直接等同于"事实"，也防止厂商用"采样噪声"来消解所有真实的降级指控。</p><p>六、真正的问题：质量契约的缺失</p><p>"降智"争议的真正代价，不是某一次回答变差了，而是用户失去了判断"自己何时获得了什么质量的服务"的能力。</p><p>传统软件有版本号、更新日志和回滚机制；大模型的服务端可以在同一个模型名称下随时调整推理预算、更换量化方案、改变路由策略，而用户唯一的仪表盘只剩下自己的体感。当"体感"成为唯一可用的度量工具时，真实的降级和采样噪声就无法区分，厂商的"优化"和用户的"被降级"也无法在同一个话语框架内对话。</p><p>国内厂商在这一点上面临的挑战尤为具体：量化版冒充满血版、模型版本静默替换、Agent 冗余计算与额度偷跑，这些操作在单个技术决策上或许都有成本理由，但它们叠加在一起，构建出的是一种用户无法准确判断自己何时获得了什么质量的服务的不确定性状态。对于依赖 AI 工具进行软件开发、内容生产或研究的专业用户而言，这种不确定性比"模型本身不够强"更具破坏性——它使用户无法将 AI 可靠地嵌入自己的工作流，因为质量的方差和降级的时机是不可预测的。</p><p>大模型行业目前缺少的不是更强的模型，而是一份让用户知道自己"正在以什么价格、获得什么水平智能"的质量契约。在契约建立之前，"降智"争议不会消失，只会以不同的形式反复回来。</p><p><strong>一句话收束</strong>：读完这篇文章后应该感受到的，不是"AI 变笨了"，而是"我知道它为什么变笨，也知道我为什么无法提前知道它什么时候会变笨"。这两者之间的差距，才是这个行业真正需要补上的工程课。</p>]]></description></item><item>    <title><![CDATA[面向 AI 可消费性的 Query-aware Highlight 摘要技术实践 百度Geek说 ]]></title>    <link>https://segmentfault.com/a/1190000048450326</link>    <guid>https://segmentfault.com/a/1190000048450326</guid>    <pubDate>2026-12-08 12:01:57</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>导读</h2><p>随着大模型能力的快速提升，Agent 已经开始替人完成查资料、做分析、写代码等各类工作，搜索 API 也随之成为 Agent 获取外部信息的主要入口。与人不同，Agent 会把搜索返回的每一个 token 都读进上下文、参与推理并计入费用。如果搜索直接返回网页全文，大量与问题无关的内容会挤占有限的上下文窗口，干扰模型判断，同时带来成倍增长的调用成本和等待时间。</p><p>在此背景下，我们设计了 highlight（摘要提取）：针对每个 query，从网页全文中只抽取回答问题所需的原文句子，去掉重复信息，提升搜索结果的 AI 可消费性，在不影响答案质量的前提下尽可能缩短返回内容。在复杂 Agent 评测集合的端到端评测中，highlight 相比全文将单题成本降低了 36%～82%；在两个离线评测集上，highlight 的返回长度仅为全文的 18%～22%，单条结果的有用率与全文基本持平。</p><h2>01 背景：当 Agent 成为搜索的主要读者</h2><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450328" alt="" title=""/></p><p>△ 图1：人 &amp; agent信息获取方式 对比</p><p>过去，搜索结果的读者主要是人。人们通常会先浏览标题和摘要，再点开一两篇文章，凭借经验跳过无关段落，迅速定位自己需要的信息。</p><p>如今，越来越多的搜索请求来自 Agent。以一个典型任务为例：用户请 Agent 整理 “近三年新能源车企的毛利率变化”，Agent 会先把问题拆成若干子问题，每个子问题调用一次搜索 API，取回十条左右的网页并放入大模型上下文中推理；信息不足就继续检索，信息充足再汇总作答。一次任务往往要调用几次乃至几十次搜索。</p><p>然而，Agent 并不会像人一样跳读。放进上下文的每一个 token，模型都要完整地读一遍、算一遍，并为此付费, 成本也成为工程落地中重点考量的问题。因此搜索 API 返回什么、返回多少，直接决定了 Agent 的效果与成本；而一旦返回的是网页全文，由此带来的问题会在每一轮调用中不断累积。</p><h2>02 问题：全文给 Agent 带来的三类代价</h2><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450329" alt="" title="" loading="lazy"/></p><p>△ 图 2　Agent 调用搜索的流程，以及全文与 highlight 两种返回方式下的上下文构成</p><p>网页全文的体量远超直觉。在我们的两个评测集上，外文网页平均 13,611 字，中文网页平均 4,794 字。一次搜索返回 10 条结果，仅正文就可能达到十几万字。将这些内容原样交给 Agent，会带来以下三类代价。</p><p><strong>首先，上下文装不下，模型也读不准。</strong> 上下文窗口需要同时容纳系统提示、工具定义、对话历史和中间推理，多轮搜索叠加后很容易超出上限，只能截断或丢弃部分结果，而被截掉的恰恰可能是答案。即便窗口足够大，网页中真正回答问题的内容也往往只占一小部分，其余多是导航栏、广告、推荐阅读和与问题无关的正文。无关内容越多，模型越容易引用错误的数字、混淆相似的实体；已有研究也表明，长上下文中间位置的信息更容易被模型忽略。</p><p><strong>其次，成本高，响应慢。</strong> 大模型按输入 token 计费，导航、模板和无关正文同样要付费，而 Agent 的多轮调用会把这部分开销成倍放大。与此同时，输入越长，模型的首 token 时间和整体推理时间也越长，对于多步串行执行的 Agent 任务而言，用户的等待时间会明显增加。</p><p><strong>最后，重复信息浪费预算。</strong> 同一篇文章常常在导语、正文和结尾反复提到同一个观点或数字。这些重复内容并不带来新的信息，却同样占用上下文、同样计入费用。</p><p>由此可见，面向 Agent 的搜索 API 需要的不是"更多"的内容，而是"刚好够用"的内容：既要保留回答问题所需的全部信息，又要尽可能去掉其余部分。</p><h2>03 方案：大模型离线标注，小模型在线抽取</h2><p>基于上述分析，我们为 highlight 确立了四项基本要求：</p><ul><li>只返回回答问题所需的原文句子；</li><li>长度随页面自适应，答案多则多返回，页面没有答案时可以返回空；</li><li>表达相同信息的句子只保留一句，但多出一个数字、时间或条件的句子不能被误删；</li><li>只抽取、不改写，确保每一个字都能在原网页中找到出处。</li></ul><p>要同时满足这些要求，常见方案各有不足。在线调用大模型抽取效果虽好，但每条结果都要让大模型完整读一遍全文，相当于把要节省的成本又花了回去。按段落切块、再用向量相似度选取前几块的方法成本较低，但块的边界与答案的边界往往并不对齐，容易带入半段无关内容，或切掉半个答案，而且选取的块数固定，无法随页面内容调整。规则或关键词方法则难以判断一句话是否真正回答了问题。</p><p>为此，我们采用以下思路：离线阶段由大模型担任教师，对海量网页逐句标注；在此基础上训练一个小编码器作为 highlight 模型，线上只运行这个小模型。这样，大模型的成本只在离线标注时发生一次，而线上只需一次前向计算，就能为一个窗口内的所有句子打分。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450330" alt="" title="" loading="lazy"/></p><p>△ 图 3　highlight 整体流程：离线完成教师标注、模型训练与参数校准，在线只运行 highlight 模型与解码</p><p>离线流程分为三步：</p><ul><li>教师标注：教师模型（例 DeepSeek）读入 query 和切分好的全部句子，为每句给出 0～1 的相关分，同时把表达同一观点的句子归为一组并指定代表句。重复的判定标准十分严格，只有代表句包含了某句的全部相关信息，该句才被视为重复。</li><li>样本筛选：对每个 (query, 网页) 对，分别以教师抽取结果和全文进行下游答案评分，只保留"抽取得分大于 0 且不低于全文"的样本，从而过滤掉教师漏掉答案或页面本身无用的情况，最终得到百万篇训练文档。</li><li>模型训练与校准：训练 highlight 模型，并在验证集上搜索最佳的取句阈值 θ 和去重阈值 τ。θ 是相关性阈值，相关分低于它的句子不再选取；τ 是冗余阈值，被已选句覆盖的概率超过它的句子视为重复并跳过。</li></ul><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450331" alt="" title="" loading="lazy"/></p><p>△ 图 4　highlight 模型结构：①～③ 得到每个句子的上下文表示，④ a 决定选哪些句子，④ b 决定删哪些重复句</p><p>highlight 模型的结构如图 4 所示。整个模型围绕两个问题展开：<strong>选什么</strong>，以及<strong>删什么</strong>。</p><ul><li><strong>理解问题与原文。</strong> 模型将 query 与文档拼接成一个序列，送入 mmBERT-base 编码器。这样，文档中的每个词都能直接与 query 中的每个词对照，"电池容量"与"5000mAh"这类对应关系可以在词级别被捕捉到。mmBERT 是多语言模型，支持 8192 的长度，并交替使用局部注意力与全局注意力，适合一次读入较长的网页窗口；超长文档则按整句切分为相互重叠的窗口处理。</li><li><strong>形成句子表示。</strong> 对每个句子内部的词表示，分别取均值、首词和尾词三者拼接，得到该句的句向量，从而兼顾整句语义与句子的边界信息。</li><li><strong>参考上下文。</strong> 在句向量之上，模型再叠加 4 层句子级 Transformer，同时把 query 作为一个额外位置输入，并加入句子顺序信息。之所以需要这一层，是因为很多句子单独看并无价值，只有结合上下文才能判断是否应当保留，例如表格的表头、"该机"这类指代，以及"以下三种方式"这类引导语。</li><li><strong>决定选什么。</strong> 相关性头输出每个句子与问题相关的概率。训练时同时使用两个损失：一是让分数贴近教师打分，使相同分数在不同文档中含义一致，线上才能对所有文档使用同一个阈值；二是成对排序损失，highlight按分数从高到低取句，句子之间的先后顺序是决定结果的关键。</li><li><strong>决定删什么。</strong> 覆盖关系头判断"句子 i 是否包含句子 j 的全部相关信息"。这一关系是有方向的："电池容量 5000mAh，支持 66W 快充"覆盖了"该机内置 5000mAh 电池"，反之则不成立。普通的相似度是对称的，可能出现先选中短句、再把信息更完整的长句删掉的情况；而有向的覆盖判断只会删除那些被已选句完全覆盖的句子。</li></ul><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450332" alt="" title="" loading="lazy"/></p><p>△ 图 5　解码流程与示意例子：句 4 覆盖句 2、3，因此删去 2、3；句 2 不覆盖句 4</p><p>得到句子分数和覆盖关系之后，按照下述过程生成最终结果：</p><ul><li>计算相关性与冗余度参数，θ 为相关性参数，τ 为冗余度参数，两个参数通过在验证集上联合校准。</li><li>按分数从高到低依次取句，分数低于 θ 时停止；</li><li>遇到被已选句覆盖的句子则跳过；</li><li>对于极长的页面，输出总长度限制在 4000 字以内；</li><li>最后按原文顺序拼接返回。</li></ul><p>以图 5 中的例子来说明：</p><p>query：询问某型号手机的电池容量和快充功率。</p><ul><li>句 4"电池容量 5000mAh，支持 66W 有线快充"分数最高，最先被选中；</li><li>句 2 和句 3 只提到了 5000mAh，已被句 4 完全覆盖，因此跳过；</li><li>句 6 介绍的是充电速度，属于新信息，予以保留；</li><li>导航栏和发布会时间的分数低于阈值，不予选取。</li><li>最终只返回两句话，答案完整且没有重复。</li></ul><h2>04 效果</h2><p>我们从两个层面评估 highlight 的效果：一是单轮搜索结果的长度与质量，二是Agent 完成整道题目时的成本与准确率。前者解释"为什么能省，省下来之后质量是否受损"，后者回答"能省多少"。</p><p><strong>单轮搜索效果验证</strong></p><p>单轮检索是日常任务的基础场景，为了完成此项评测，我们构建了外文与中文两个单轮评测集，并结合query检索出的网页全文与我们抽取出的摘要内容，通过大模型完成QU粒度 &amp; Q粒度 自动评估，从而验证效果。实验证明，单条qu结果下，<strong><em><em>长度约为全文的五分之一，质量基本持平。</em></em></strong></p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450333" alt="" title="" loading="lazy"/></p><p>△ 图 6　单轮评测：外文与中文两个评测集上全文与 highlight 的返回长度、单条结果有用率和 query 粒度可用率</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450334" alt="" title="" loading="lazy"/></p><p>其中，qu1+ 表示单条结果对回答问题有用的比例，q 粒度可用表示一个 query 下至少有一条有用结果的比例。从结果来看：</p><p><strong>1. highlight长度降至全文的 18%～22%</strong>，平均约为五分之一。这意味着同样的上下文窗口可以多容纳约 5 倍的搜索结果。</p><p><strong>2. 中文集的质量与全文持平</strong>：qu1+ 仅相差 0.3 个百分点，q 粒度可用完全相同；中文集下基本已可将query相关所需内容完整抽取。</p><p><strong>3. 外文集略低于全文</strong>：qu1+ 低 1.8 个百分点，q 粒度可用低 1.6 个百分点。外文集轻微下降存在网页句子更长、跨句依赖、指代链更复杂等原因，持续优化中。</p><p><strong>Agent效果验证</strong></p><p>在 Agent 场景下，搜索 API 的主流调用方式分为两种范式：<code>web search + fetch</code> 与纯 <code>web search</code>。我们基于 DeepSeek Harness 搭建了配套的评估框架与评估流程，从答案准确率和调用成本两个维度，对全文与 highlight 两种返回形式进行系统化评估。</p><p><strong><em><em>web search + fetch 范式。</em></em></strong> 如图 7 所示，用户 query 进入 Agent 迭代循环后，Agent 会根据当前的信息缺口发起多个子查询，并发检索并合并结果；若搜索返回的摘要信息不足，则由大模型挑选 URL，调用 <code>web_fetch</code> 抓取网页，并转换为带字符上限的 Markdown，支持原文与摘要两种模式。新获取的信息回流到循环中，由模型判断是否继续检索或抓取，信息充足时输出最终答案。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450335" alt="" title="" loading="lazy"/></p><p>△ 图 7　web search + fetch 范式的 Agent 调用流程</p><p><strong>only web search 范式。</strong> 如图 8 所示，输入 query 后，系统先注入提示词，要求模型多次搜索、交叉验证并引用来源，随后进入大模型回合循环：模型生成检索词并调用搜索，可配置返回条数、类型等参数，拿到包含标题、链接以及 highlight 或全文证据的检索结果，再将结果回传给模型继续决策；当模型调用 <code>submit_final_result</code>，或预算耗尽被强制合成时，输出最终答案。该范式不做额外的页面抓取，链路更轻，完全依赖搜索返回的内容作为证据，因此对返回内容的质量与长度更为敏感。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450336" alt="" title="" loading="lazy"/></p><p>△ 图 8　only web search 范式的 Agent 调用流程</p><p><strong>端到端结果：成本大幅下降，准确率基本不变。</strong> 在上述两种范式下，我们分别以 DeepSeek v4.1 flash 和 GPT 6.1 sol 作为 Agent 模型，在复杂 Agent 评测集合上，以全文和 highlight 两种形式调用同一个搜索接口，统计准确率与单题成本（搜索费用与大模型费用之和）。结果如图 9 和下表所示。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450337" alt="" title="" loading="lazy"/></p><p>△ 图 9　Agent 端到端评测：不同 harness 框架与 Agent 模型下，全文与 highlight 的单题成本对比（右侧为准确率变化）</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048450338" alt="" title="" loading="lazy"/></p><p>可以看到，highlight 相比全文将单题成本降低了 36%～82%，而准确率的变化只在 −1.6～+0.5 个百分点之间。Agent 模型越昂贵，节省的效果越明显：以 GPT 6.1 sol 为例，单题成本从 27.39 元降至 4.95 元，准确率反而提高了 0.5 个百分点。</p><h2>05 总结</h2><p>通过"大模型教师离线标注、小模型在线抽取"的方式，highlight 对每个 query 与网页实施精细化的选句与去重，在降低调用成本的同时保持了答案质量，并在面向 Agent 的搜索效能提升上取得了不错的成绩：Agent 端到端评测中，单题成本降低 36%～82%，准确率变化在 ±1.6 个百分点以内；单轮评测中，返回长度仅为全文的 18%～22%，中文集质量与全文持平。</p><p>返回内容的精炼与完整是面向 Agent 的搜索 API 的核心问题之一，未来会在以下两个方面持续开展系统性工作：</p><p>1、结合 Agent 的任务上下文，不仅考虑摘要对子问题进行抽取，同时关注对完整任务的价值判断，使 highlight 兼顾整个任务所需的信息；</p><p>2、进一步补齐缺少的上下文信息，持续缩小中外文场景与全文之间的差距，不断提升抽取结果的完整性与可读性。</p>]]></description></item>  </channel></rss>
