@@ -1,4 +1,94 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[从踩坑到量产：新唐W78E365 8位MCU开发全指南，比老51强太多]]></title>    <link>https://www.elecfans.com/d/9020680.html</link>    <guid>https://www.elecfans.com/d/9020680.html</guid>    <pubDate>2026-12-08 09:05:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9020680" value="http://file.elecfans.com/web2/M00/87/2C/pYYBAGOqPWyAdFnAAAsqa7Nkj2A295.pdf"/><h1>从踩坑到量产：新唐W78E365 8位<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>开发全指南，比老51强太多</h1>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[挖库存挖到宝：新唐W78E365老51单片机使用全指南]]></title>    <link>https://www.elecfans.com/d/9020679.html</link>    <guid>https://www.elecfans.com/d/9020679.html</guid>    <pubDate>2026-12-08 09:05:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9020679" value="https://file.elecfans.com/web2/M00/87/2C/pYYBAGOqPWyAdFnAAAsqa7Nkj2A295.pdf"/><h1>挖库存挖到宝：新唐W78E365老<a href="https://www.elecfans.com/v/tag/1052/" target="_blank"><u>51单片机</u></a>使用全指南</h1>
+<p>最近做个工业小采集板，翻仓库翻出几百片2010年左右的库存新唐W78E365，本来以为是上古神器要踩大坑，啃了两天datasheet+调板实测，发现这颗料简直是老51项目续命神器，整理点干货给还在维护51项目的兄弟们避坑。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9020679" target="_blank">W78E365A40DL.pdf</a></p>
+<hr/>
+<h2>一、先唠唠这颗<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>的核心参数</h2>
+<p>完全兼容标准8052指令集，之前写的老51代码不用改直接烧，省了移植的功夫，核心配置放现在也够用：</p>
+<ul>
+<li>存储：64K主Flash（AP<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>）+4K引导区Flash（LDROM），不用外扩程序存储器；256B通用<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>+1K扩展RAM（AUX-RAM），小项目不用外扩SRAM，省了至少2个IO口</li>
+<li>外设：4个8位通用IO+1个4位多功能P4口，3个16位<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>，1路串口，5路8位PWM，内置<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>，8路2级中断</li>
+<li>低功耗：Idle模式<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>&lt;6mA，掉电模式&lt;10μA，工业级0~70℃工作，供电4.5~5.5V，抗干扰比很多新出的3.3V单片机稳多了</li>
+<li>封装全：DIP40/<a href="https://www.elecfans.com/v/tag/323/" target="_blank"><u>PLC</u></a>C44/PQFP44/LQFP48都有，老设备改板直接<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>pi</u></a>n to pin替换原来的80C52，不用改<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a></li>
+</ul>
+<blockquote>
+<p>踩坑提醒：不要用2008年A11版的datasheet！那版写错了AUX-RAM默认状态，A12版已经修正：<strong>AUX-RAM上电默认是开启的</strong>，不用额外写<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>开，用MOVX指令直接读写000H~3FFH地址就行，和读外部SRAM操作完全一样。</p>
+</blockquote>
+<hr/>
+<h2>二、几个重点外设的使用避坑</h2>
+<h3>1. ISP在线<a href="https://www.elecfans.com/v/tag/1315/" target="_blank"><u>编程</u></a>，最容易踩的坑</h3>
+<p>这颗的ISP功能是真方便，不用拆芯片就能升级固件，但是操作顺序错了根本进不去：</p>
+<ul>
+<li>CHPCON寄存器默认写保护，要改它必须先按顺序给CHPENR写<code>0x87</code>再写<code>0x59</code>，写完操作完立刻给CHPENR写0关保护，不然容易跑飞</li>
+<li>进ISP模式的逻辑：设好CHPCON之后进Idle模式，唤醒后自动跳转到LDROM执行引导程序，引导区程序写完了可以直接设<code>CHPCON=0x83</code>软复位切回主程序，不用硬件复位</li>
+<li>如果主程序跑飞了进不去ISP，直接拉低P2.6+P2.7或者拉低P4.3，上电就会强制从LDROM启动，救砖神器。我刚开始调引导程序把主程序擦飞了，就是靠这个方法救回来的。</li>
+</ul>
+<h3>2. 5路PWM，做<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>驱动刚好</h3>
+<p>这颗的PWM是共同时钟的8位分辨率，驱动直流小电机、<a href="https://www.hqchip.com/app/1721" target="_blank"><u>LED</u></a>调光完全够用：</p>
+<ul>
+<li>频率公式：<code>f_pwm = f_osc/(2*(PWMP+1)*255)</code>，16MHz晶振的话频率范围123Hz~31.4KHz，刚好可以调到20K以上避开人耳范围，电机不会有啸叫</li>
+<li>占空比更新是即时的，不用等周期结束，做恒压闭环响应很快</li>
+<li>注意：PWM输出默认带上拉，驱动功率管的时候要加下拉<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>，不然上电瞬间有高电平输出容易烧管子。</li>
+</ul>
+<h3>3. 看门狗，低功耗要注意</h3>
+<p>看门狗默认上电关闭，要开的话设WDTC寄存器的ENW位就行：</p>
+<ul>
+<li>超时时间20MHz下从19ms到2.5s可调，够大部分场景用</li>
+<li>重点：Idle模式下看门狗默认关闭！要低功耗还想让看门狗工作的话，必须把WDTC的WIDL位设为1，不然Idle模式下程序跑飞了看门狗根本不复位，我前期调低功耗的时候踩过这个坑，卡了半天才找到原因。</li>
+</ul>
+<h3>4. P4口扩展功能省IO</h3>
+<p>P4的4个引脚可以配置成地址匹配的片选<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，比如要外扩多个外设的话，直接设好基地址范围，访问对应地址的时候自动输出片选信号，不用自己写IO<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>片选，省了不少代码。</p>
+<hr/>
+<h2>三、硬件设计必看的几个细节</h2>
+<ol>
+<li>
+<table>
+<thead>
+<tr>
+<th><strong>晶振匹配别瞎选<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a></strong>：datasheet给的参考值亲测有效，尤其是高频的时候：</th>
+<th>晶振频率</th>
+<th>C1/C2</th>
+<th>串联电阻R</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>6MHz</td>
+<td>47p</td>
+<td>不用</td>
+</tr>
+<tr>
+<td>16MHz</td>
+<td>30p</td>
+<td>不用</td>
+</tr>
+<tr>
+<td>40MHz</td>
+<td>5p</td>
+<td>4.7K</td>
+</tr>
+</tbody>
+</table>
+<p>我刚开始用20p的电容焊40MHz晶振，根本起振，按datasheet换了5p+4.7K电阻立刻就好。晶振布局一定要靠近XTAL1/XTAL2引脚，别走长线。</p>
+</li>
+<li>
+<p><strong>启动引脚别乱加下拉</strong>：P2.6、P2.7、P4.3这三个引脚，上电的时候如果被拉低会直接进LDROM启动，很多人习惯给IO加10K下拉，这三个脚千万别加，默认上拉就行，要做硬件救砖的话接个按键到地就好。</p>
+</li>
+<li>
+<p><strong>复位引脚阈值注意</strong>：<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>T的高电平阈值是3.5V，比其他IO的2.4V高，用RC复位的话电阻电容值别瞎选，5V供电建议用10K上拉+1uF电容，保证复位时间足够。</p>
+</li>
+<li>
+<p><strong>P0口可配置上拉</strong>：不用像传统51一样给P0外加上拉电阻，把POR寄存器的P0UP位设为1，P0就内置上拉了，省了一排电阻，PCB都好画不少。</p>
+</li>
+</ol>
+<hr/>
+<h2>四、最后说说这颗料的适用场景</h2>
+<p>毕竟是10多年前的老产品，肯定比不上现在的32位<a href="https://www.hqchip.com/app/1379" target="_blank"><u>单片机</u></a>，但有些场景真的香：</p>
+<ul>
+<li>老51项目的维护、改款，直接替换不用改软件硬件，省了大把开发时间</li>
+<li>成本敏感的<a href="https://www.elecfans.com/v/tag/204/" target="_blank"><u>工业控制</u></a>、小家电产品，这颗料现在量足价格低，抗干扰比很多新MCU好</li>
+<li>学生练手，完全兼容标准51，外设比基础51多，学习成本低</li>
+</ul>
+<p>当然缺点也有：最高40MHz主频，跑不了太复杂的<a href="https://m.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>，没有<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>、<a href="https://www.hqchip.com/app/2004" target="_blank"><u>CAN</u></a>这些外设，复杂应用就别选了。</p>
+<p>你们用W78E系列的时候有没有遇到过什么奇葩问题？评论区聊聊~</p>]]></description></item><item>    <title><![CDATA[从踩坑到量产：新唐W78E365 8位MCU开发全指南，比老51强太多]]></title>    <link>https://www.elecfans.com/d/9020680.html</link>    <guid>https://www.elecfans.com/d/9020680.html</guid>    <pubDate>2026-12-08 09:05:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9020680" value="http://file.elecfans.com/web2/M00/87/2C/pYYBAGOqPWyAdFnAAAsqa7Nkj2A295.pdf"/><h1>从踩坑到量产：新唐W78E365 8位<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>开发全指南，比老51强太多</h1>
 <p>最近翻之前做工业<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>节点的旧项目，又翻到了新唐这款W78E365，当年替换AT89C52的时候真的是眼前一亮——64K Flash还带ISP在线烧录，不用拆片子反复拔插，省了我多少工位上拧芯片的功夫。刚好把当年整理的笔记和datasheet核心点整合出来，给还在找高性价比8051核MCU的兄弟做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9020680" target="_blank">W78E365A40FL.pdf</a></p>
 <hr/>
 <h2>一、先划重点：为啥选它替代传统51？</h2>
@@ -2817,47 +2907,4 @@ MOVX A,@R1 ; 读的是0xFF00地址的RAM数据</code></pre></li>
 <p style="text-indent:2em;">
 	关于普渡机器人</p>
 <p style="text-indent:2em;">
-	深圳市普渡科技股份有限公司，简称“普渡机器人（Pudu Robo<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>cs）”，是全球商用服务机器人领导者，致力于打造全球性的智能机器人基础设施，让机器人服务100亿人。基于“具身导航、具身操作、具身交互”三大具身智能技术栈，普渡实现“一脑多形”技术架构，并率先在行业内完成专用、类人形和人形机器人全形态布局。普渡机器人已构建配送、清洁、工业和通用具身智能等多条产品线，产品广泛应用于零售、酒店、工业、仓储物流、餐饮、物业地产保洁、医疗、娱乐体育、教育、公共交通与服务等多个行业，业务遍及全球100多个国家和地区，截至目前累计出货量超15万台。</p>]]></description></item><item>    <title><![CDATA[格陆博科技斩获2026新战略金石奖两项荣誉]]></title>    <link>https://www.elecfans.com/d/9019393.html</link>    <guid>https://www.elecfans.com/d/9019393.html</guid>    <pubDate>2026-12-07 16:58:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	以标杆力量锚定产业方向，以实干成果印证行业价值。</p>
-<p style="text-indent:2em;">
-	近日，由低速<a href="https://m.elecfans.com/v/tag/472/" target="_blank"><u>无人驾驶</u></a>产业联盟主办，新战略低速无人驾驶产业研究所、新战略低速无人驾驶全媒体承办的“新战略·金石奖”2026低速无人驾驶行业年度评选获奖榜单重磅揭晓。格陆博科技凭借核心零部件与产业化落地的持续积累，一举斩获“优质供应链奖”与“最具投资价值奖”。</p>
-<p style="text-indent:2em;">
-	双奖加冕，以实干诠释“金石”精神</p>
-<p style="text-indent:2em;">
-	本届“新战略·金石奖”以“金石为开·规摹未来”为主题，聚焦低速无人驾驶产业落地实效。</p>
-<p style="text-indent:2em;">
-	格陆博科技同时获评“优质供应链奖”与“最具投资价值奖”——前者表彰筑牢产业底座的供应链力量，后者发掘成长性突出、长期潜力可观的企业。两份荣誉，从当下与未来两个维度，印证了格陆博在低速无人车核心配套领域的扎实积累。</p>
-<p style="text-indent:2em;">
-	以自研为基，筑牢低速无人车执行底座</p>
-<p style="text-indent:2em;">
-	格陆博搭建完整的智能底盘技术矩阵，坚持"三轴一体，全域智控"技术路线，可实现跨系统协同控制，支持功能持续迭代。面向低速无人车提供标准化、可定制、高安全的线控底盘方案，覆盖多类车型与应用形态，持续拓展低速场景配套机会。</p>
-<p style="text-indent:2em;">
-	面向无人车对制动安全的严苛要求，格陆博构建了覆盖L3至L5 的多形态冗余制动产品矩阵。</p>
-<p style="text-indent:2em;">
-	格陆博现提供多种冗余形态：</p>
-<p style="text-indent:2em;">
-	一是GIBC(Onebox)+GRBC(冗余制动<a href="https://m.elecfans.com/v/tag/8966/" target="_blank"><u>控制系统</u></a>)，作为首个量产支持L3+无人驾驶的冗余制动控制系统的本土企业 ，格陆博采用主辅双回路设计与双控EPB形成三重冗余，GIBC失效时由GRBC主动建压接管。方案已规模量产，覆盖乘用车、轻型商用车与无人物流车，并获多家主流主机厂项目定点，已搭载于多款车型、批量交付多家客户，获得客户高度认可。</p>
-<p style="text-indent:2em;">
-	二是GBA+ESC+E-P<a href="https://m.elecfans.com/v/tag/1053/" target="_blank"><u>eda</u></a>l方案，E‑Pedal负责采集驾驶员制动意图并提供踏板感反馈；GBA与ESC 作为两套相互独立的液压建压单元，均具备主动建压能力，形成主备冗余通路。</p>
-<p style="text-indent:2em;">
-	正常工况下，GBA作为主执行单元，负责常规助力、能量回收协调及智驾制动请求；当GBA助力失效或建压能力不足时，ESC主动建压接管，保证车辆仍具备可控减速能力。ESC异常时，系统按降级策略由GBA维持基础制动，并限制相关稳定性功能。该架构通过供电、<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>与液压通路冗余，满足 L3/L4 单点失效下的制动冗余和安全停车需求。  </p>
-<p style="text-indent:2em;">
-	三是在EMB全干式<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>路线，由<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>直驱卡钳实现四轮独立控制，并构建<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>、<a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>硬件、通讯网络与<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>软件四重冗余，单点失效下仍保持制动力，适配高阶<a href="https://www.elecfans.com/tags/自动驾驶/" target="_blank"><u>自动驾驶</u></a>对执行层冗余与可靠性的需求。</p>
-<p style="text-indent:2em;">
-	四是前湿后干GIBC(Onebox)+EMB方案，前轴保留液压建压与冗余，后轴采用 EMB 干式制动，兼顾量产成熟度与线控演进方向。</p>
-<p style="text-indent:2em;">
-	在驻车与失效保护层面，成熟双控EPB为低速无人车提供冗余驻车，实现夹紧后失电保持锁止的安全兜底。整车失电或系统失效时仍能机械自锁驻车，不依赖液压压力，适配无人配送车、无人环卫车等场景。</p>
-<p style="text-indent:2em;">
-	从"液压回路内备份"到"轮端自身冗余"，再到贯穿各方案的"驻车失电锁止"，格陆博以多形态制动安全方案覆盖不同等级无人车的需求，为低速无人场景提供可落地的执行层底座。</p>
-<p style="text-indent:2em;">
-	荣誉为起点，与产业共赴规模化未来</p>
-<p style="text-indent:2em;">
-	低速无人驾驶产业正加速驶入规模化商用阶段，产业竞争的重心从技术验证转向稳定交付。</p>
-<p style="text-indent:2em;">
-	格陆博将继续深耕线控底盘赛道，打磨安全可靠、稳定可复制的智能底盘方案，携手产业链伙伴，共同推进低速无人驾驶场景的规模化落地。</p>
-<p style="text-indent:2em;">
-	格陆博科技</p>
-<p style="text-indent:2em;">
-	格陆博科技成立于2016年，品牌名“格陆博”寓意深远，既代表了我们对产品规格精准的坚持与高品质格调的追求，也象征着品牌覆盖广泛车型，适配性强，通用性高，同时，凭借深厚的技术积累与实力，集广博技术于一身。</p>
-<p style="text-indent:2em;">
-	格陆博科技是软银中国、方广、达晨、百度、中信建投、中金、深投控、渝富基金、山东新动能等著名投资机构投资的线控底盘头部创新企业，公司深耕智能线控底盘核心技术(即智能底盘域控制器+智慧执行器)，并加速三轴一体的智能底盘技术路线，聚焦纵向控制的线控制动，横向控制的线控转向以及垂向控制的线控悬架，并凭借在线控底盘领域多年的研发和产业化积累，成功开发并规模化量产众多产品，涵盖EPB及制动器总成、ESC、GIBC(Onebox)、EMB、iCDS(底盘域控制器)等线控制动核心产品。</p>]]></description></item>  </channel></rss>
+	深圳市普渡科技股份有限公司，简称“普渡机器人（Pudu Robo<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>cs）”，是全球商用服务机器人领导者，致力于打造全球性的智能机器人基础设施，让机器人服务100亿人。基于“具身导航、具身操作、具身交互”三大具身智能技术栈，普渡实现“一脑多形”技术架构，并率先在行业内完成专用、类人形和人形机器人全形态布局。普渡机器人已构建配送、清洁、工业和通用具身智能等多条产品线，产品广泛应用于零售、酒店、工业、仓储物流、餐饮、物业地产保洁、医疗、娱乐体育、教育、公共交通与服务等多个行业，业务遍及全球100多个国家和地区，截至目前累计出货量超15万台。</p>]]></description></item>  </channel></rss>
