@@ -1,4 +1,243 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[踩过无数测温方案的坑后，我终于找到多节点1-Wire测温的最优解：DS1825]]></title>    <link>https://www.elecfans.com/d/9025024.html</link>    <guid>https://www.elecfans.com/d/9025024.html</guid>    <pubDate>2026-12-09 17:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9025024" value="https://file1.elecfans.com/web2/M00/70/6C/pYYBAGNH6MeALZcnAAR8p3W-vdI879.pdf"/><h1>踩过无数测温方案的坑后，我终于找到多节点1-Wire测温的最优解：DS1825</h1>
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[实测干货：美信MAX1464——工业传感器信号调理的＂全家桶＂芯片，省掉你70%外围电路]]></title>    <link>https://www.elecfans.com/d/9025007.html</link>    <guid>https://www.elecfans.com/d/9025007.html</guid>    <pubDate>2026-12-09 17:10:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9025007" value="https://file1.elecfans.com/web2/M00/82/D2/pYYBAGOUiA-AMQVHABng0tQ9ljc034.pdf"/><h1>实测干货：<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>MAX1464——工业<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a><a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>调理的“全家桶”芯片，省掉你70%外围电路</h1>
+<p>最近帮客户做一款工业压力<a href="https://www.elecfans.com/tags/变送器/" target="_blank"><u>变送器</u></a>的方案选型，翻到美信这款MAX1464，说实话第一眼就被戳中了——之前做类似方案要搭PGA、<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>、<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>、<a href="https://www.elecfans.com/tags/dac/" target="_blank"><u>DAC</u></a>加输出驱动运放，一堆外围器件，画完<a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>巴掌大，这颗片子直接全给集成了，最后打样出来比之前的方案小了一半，BOM成本砍了快30%，校准之后精度还能稳在0.1%FS，今天就把这颗片子的干货给大家捋捋，避避我踩过的坑。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9025007" target="_blank">MAX1464.pdf</a></p>
+<hr/>
+<h2>先上核心参数，别整虚的</h2>
+<p>都是做硬件的，直接看最关心的硬指标：</p>
+<ul>
+<li>供电：典型5V，范围4.5~5.5V</li>
+<li>输入：2路差分/4路单端<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>C输入，16位分辨率，可<a href="https://www.elecfans.com/v/tag/1315/" target="_blank"><u>编程</u></a>增益0.99~244倍，适配1mV/V~1V/V输出的绝大多数传感器</li>
+<li>输出：2路16位电压DAC，2路12位PWM，4个 rail-to-rail 运放（2个大<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>款可驱动重载），直接支持4-20mA电流环路应用</li>
+<li>内置资源：16位小<a href="https://m.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>、4KB Flash存程序/校准系数、128字节独立用户Flash存序列号/校准信息、片上<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>、2路GPIO、SPI兼容<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a></li>
+<li>工作温区：工业级最宽到-40~+125℃，28脚SSOP封装，改板也方便</li>
+</ul>
+<p>说白了就是把传感器信号调理需要的所有环节，从放大、校准、线性化、温度补偿到输出，全给你塞一颗芯片里了，连外部校准 trim <a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>都不用加，对做小型化变送模块的朋友来说简直是福音。</p>
+<hr/>
+<h2>核心模块使用注意点，我踩过的坑给你们避了</h2>
+<h3>1. 输入前端：增益和偏移调整的配合很重要</h3>
+<p>很多人拿到手为了小信号分辨率，上来就把PGA拉到最高244倍，结果传感器本身有零点偏移的话，直接就把ADC打饱和了，啥数据都读不对。</p>
+<blockquote>
+<p>正确姿势：先通过内置的粗调偏移DAC（CO DAC）把输入的零点偏移消掉，再拉高增益。CO DAC的偏移范围是和PGA档位匹配的，增益越高可调偏移范围越大，最多能抵消60%+的FS偏移，完全够覆盖绝大多数传感器的出厂零点误差。</p>
+</blockquote>
+<p>另外ADC<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>越快输入阻抗越低，要是你用的是高阻输出的传感器，或者做低功耗设计，可以把ADC时钟降下来，最低7.8kHz时钟下输入阻抗能到27MΩ，完全不用额外加缓冲。</p>
+<h3>2. ADC部分：速度和精度的Tradeoff自己说了算</h3>
+<p>ADC分辨率从9位到16位可调，不同分辨率对应不同转换时间：</p>
+<ul>
+<li>16位最<a href="https://m.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>模式：最快2ms转换一次</li>
+<li>9位最快速度模式：0.25ms就能出结果
+如果是做温度检测这类慢变信号，完全可以把分辨率拉满，要是做高速动态称重，适当降点分辨率换速度也够用。
+还有参考源的选择小技巧：做比例输出（ra<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>ometric）的产品，比如电池供电的称重设备，直接选VDD当ADC参考源，温漂和传感器供电完全匹配，省了外部高精度参考源的成本，精度还不降。</li>
+</ul>
+<h3>3. 输出部分：灵活配置省掉额外驱动</h3>
+<p>两个DOP（DAC+运放+PWM）模块玩明白了能省超多事：</p>
+<ul>
+<li>要做4-20mA电流环路输出：直接用大电流LG运放（最大输出4.9mA）搭个Howland电流泵，不用额外加驱动运放，我实测驱动250Ω负载温漂完全满足工业级要求</li>
+<li>要数字输出给后端MCU：直接开PWM输出，12位分辨率，2μs步长，后端接个简单RC滤波就能当<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>量用，或者直接让MCU读占空比</li>
+<li>低功耗场景：没用的DAC、运放、PWM直接关<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>，全关状态下待机电流才不到1mA，电池供电也扛得住</li>
+</ul>
+<h3>4. 内置CPU和Flash：上手零难度</h3>
+<p>内置的16位CPU只有16条指令，做过单片机开发的朋友一下午就能摸明白，校准系数、线性化<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>直接写进4KB Flash里，不用外挂EEP<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>。额外的128字节用户Flash我一般用来存产品序列号、校准日期、批次号，售后溯源特别方便。</p>
+<hr/>
+<h2>调试踩过的几个坑，别再浪费时间了</h2>
+<ol>
+<li><strong>上电默认全模块关电</strong>：刚拿到样片别上来就喊芯片坏了，所有模拟模块上电默认都是关的，先写初始化把ADC、DAC、运放的电源位打开，我一开始卡了半小时，最后翻 datasheet 才发现这个设计，纯纯无语。</li>
+<li><strong>SPI默认3线模式</strong>：要是用4线SPI读数据，先发命令切换到4线模式，我一开始用标准4线SPI读不到返回值，查了好久才发现默认是3线，DI和DO是复用的。</li>
+<li><strong>Flash擦写要加足够延时</strong>：页擦要等4.2ms，单字节写要等80μs，别写完命令马上发下一个操作，我一开始图快没加延时，写进去的数据全是错的，查了半天。</li>
+<li><strong>ADC转换期间CPU暂停</strong>：要是你用了PWM输出，别在ADC转换期间改PWM的数值，不然会出输出毛刺，对时序要求高的场景一定要注意这个点。</li>
+</ol>
+<hr/>
+<h2>哪些场景用它最合适？</h2>
+<p>首推就是各类工业传感器变送：压力、称重、RTD/热电偶线性化、磁传感器调理，一颗搞定所有环节，体积小可靠性高，BOM成本还低。另外工业过程指示器、校准器、远程监测节点用它也特别合适，省掉的调试时间真的比芯片成本值钱多了。</p>
+<p>最后问下大家：你们做传感器调理的时候有没有碰到过什么奇葩的高集成度芯片？评论区聊聊踩过的坑呗~</p>]]></description></item><item>    <title><![CDATA[面向AI、HPC与边缘计算的HBM和LPDDR6验证挑战]]></title>    <link>https://www.elecfans.com/d/9025009.html</link>    <guid>https://www.elecfans.com/d/9025009.html</guid>    <pubDate>2026-12-09 17:11:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p><img src="https://file1.elecfans.com/web3/M00/80/0C/wKgzfmsZGyeAPIJDABFgSnK2d7o852.png" alt="图片.png"/></p><p>作者：SmartDV <a href="https://www.elecfans.com/tags/te/" target="_blank"><u>Te</u></a>chnologies</p><p><a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>加速器、高性能计算平台和数据密集型SoC正在给内存架构带来新的压力。计算能力仍在持续扩展，但系统性能往往受限于数据在<a href="https://m.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>、加速器、缓存、互连结构和内存子系统之间的流转速度。</p><p>这种压力正推动业界更依赖于先进内存技术，包括高带宽内存（HBM）以及诸如LP<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>6等更新的低功耗内存标准。HBM与带宽密集型AI和HPC设计紧密相关，而LPDDR则持续演进，以适配需要在更严苛的功耗与散热约束下实现的性能更强的系统。</p><p>随着这些内存技术日益成为系统性能的核心，验证挑战也变得更加严苛。对工程团队而言，问题已不再是某个内存<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>能否通过基本的读写场景。更重要的问题是该设计能否在时序、内存/链路训练、刷新、<a href="https://www.hqchip.com/app/1731" target="_blank"><u>电源管理</u></a>、并发、错误处理以及系统级流量等各类工况下可靠地运行。</p><p>这正是协议感知型内存验证的价值所在。SmartDV提供聚焦内存领域的验证解决方案，包括HBM3验证IP（VIP）、HBM4 VIP、带DFI的LPDDR6 VIP、带DFI的LPDDR5/5x VIP、DDR6 VIP、DDR5 VIP和DDR4 VIP，助力团队完成复杂内存子系统的验证。</p><p><strong>为什么AI与HPC设计会加大内存</strong><strong>验证压力</strong><strong>？</strong></p><p><em>带宽需求正在超越传统验证假设</em></p><p>AI和HPC负载依赖大规模数据集的持续传输。矩阵运算、模型推理、训练负载、图分析、图像处理和科学计算，都需要持续访问高吞吐量的内存数据流。在这些系统中，内存行为不是次要问题。它直接影响性能、功耗、时延和系统可靠性。</p><p>当设计需要去支持大量未完成的事务、并发访问模式、密集突发活动和复杂调度行为时，传统的内存验证假设将不再适用。只验证简单命令序列的测试平台很容易遗漏在真实负载压力下才会出现的问题。</p><p>对于AI和HPC芯片设计，内存验证需要考虑以下问题：</p><p>·跨多个通道或接口的大量事务</p><p>·来自加速器、处理器、<a href="https://www.elecfans.com/tags/dma/" target="_blank"><u>DMA</u></a>引擎和互连网络逻辑的并发访问</p><p>·持续流量下更严格的时延指标要求</p><p>·覆盖各种真实负载模式下的带宽利用率</p><p>·有流量活动期间的刷新、训练与功耗状态交互</p><p>·压力条件下的错误处理与恢复</p><p>这些场景要求验证环境能够超越常规协议行为，并在真实的压力下运行考察内存子系统。</p><p><em>内存现**已成为系统级瓶颈</em></p><p>随着计算引擎的并行度持续提升，内存子系统必须以相应速率供给数据，以保证计算引擎持续处于工作状态。一旦内存访问出现延迟、带宽受限或是调度异常，整片芯片的性能都会随之下降。</p><p>这使得内存验证成为一项系统级工作。团队不仅需要验证内存<a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>或接口协议，还需要验证当SoC其他模块同步工作时，内存数据流量的表现情况。来自加速器、互连架构、缓存以及外设子系统的数据流都可能汇聚到共享内存资源上。</p><p>如需进一步了解验证环境中的内存行为，可参阅《内存模型如何提升DDR与SoC验证精度》。</p><p><strong>先进SoC中的HBM所面临的验证挑战</strong></p><p><em>宽接口与通道级复杂度</em></p><p>HBM专为提供超高带宽而设计，采用宽接口架构与多通道。该结构大幅提升了验证复杂度，因为团队必须针对通道独立性、命令调度、数据传输、时序约束以及接口的专属要求等方面验证其行为。</p><p>在AI或HPC设计中，HBM可作为主要的高吞吐内存资源使用。这意味着验证团队既要验证协议正确性，也要验证在大量数据传输的情况下系统能否持续保持预期行为。</p><p>HBM验证的重要关注点包括：</p><p>·通道级活动与通道独立性</p><p>·命令排序与调度行为</p><p>·读/写时序与时延验证</p><p>·刷新与维护操作</p><p>·错误上报、数据完整性检查与系统级恢复行为</p><p>·高带宽场景下的压力数据流</p><p>·与内存控制器及SoC互连结构的集成</p><p>对于要验证基于HBM的内存接口的团队，SmartDV的HBM3 VIP为其提供了协议感知的验证基础。对于正在转向最新一代产品的项目，SmartDV还提供HBM4 VIP，支持JEDEC HBM4标准所引入的更<a href="https://www.elecfans.com/tags/高通/" target="_blank"><u>高通</u></a>道数量、更高带宽以及由此带来的额外复杂性。</p><p><em>HBM验证必须考量真实数据流行为</em></p><p>HBM验证并不只是确认接口在孤立命令测试中是否符合协议。重复突发、读写活动重叠以及反压行为（b<a href="https://m.hqchip.com/app/1703" target="_blank"><u>ac</u></a>kpressure behavior），都可能暴露出基础定向测试无法发现的问题，因为这些情况属于正常的工作预期，而非边界场景。</p><p>这正是高质量VIP与内存模型发挥互补作用之处：VIP施加激励并检查协议行为，内存模型则在<a href="https://bbs.elecfans.com/zhuti_proteus_1.html" target="_blank"><u>仿真</u></a>过程中模拟真实的内存响应。</p><p><strong>HBM4提高了验证规划的难度</strong></p><p><em>带宽提升带来验证复杂度上升</em></p><p>HBM4延续了业界面向AI、HPC、图形和服务器等应用追求更高带宽、更大容量与更高内存吞吐量的方向。对验证而言，其含义很直接：接口能力越强，必须验证的场景数量也就越多。</p><p>更高的带宽可能在调度、数据排序、通道利用率和持续数据流行为等方面暴露出问题。它还可能使性能敏感的缺陷更难以得到定位和隔离，因为细小的效率损失可能只在长时间运行或高并发负载下才会显现。SmartDV的HBM4 VIP支持验证扩展后的通道架构、更高的接口带宽、命令与时序行为，以及JEDEC HBM4标准带来的更高并发度。</p><p>为HBM4级别的设计做规划的验证团队不应只考虑协议符合性，还应考量工作负载的真实性、系统级流量交互，以及当SoC其余部分处于压力之下时内存子系统会如何表现。</p><p><em>AI与HPC工作负载需要面向压力的覆盖率</em></p><p>AI和HPC工作负载很少以简单的线性模式访问内存。它们通常包含重复的张量运算、大批量DMA传输，以及来自多个请求方的重叠访问。完善的验证规划应覆盖流量强度、通道均衡与恢复路径，而不只是干净的功能场景。</p><p><strong>功耗敏感型AI系统中的LPDDR6验证挑战</strong></p><p><em>低功耗不等于低复杂度</em></p><p>LPDDR接口通常与移动设备和功耗敏感型应用联系在一起，但随着AI工作负载进入边缘设备、汽车系统、客户端平台及其他资源受限的环境，LPDDR的角色正在持续扩展。JEDEC于2025年7月发布了LPDDR6标准J<a href="https://www.hqchip.com/app/1587" target="_blank"><u>ESD</u></a>209-6，其目标是更高带宽、更强能效，并在边缘AI及部分<a href="https://www.elecfans.com/tags/加速计/" target="_blank"><u>加速计</u></a>算环境中获得更广泛的应用。</p><p>LPDDR6引入了修订后的子通道与I/O组织，各个子通道独立运行，并配有独立的数据资源与命令/地址资源，从而提升了并发度和验证复杂度。相比LPDDR5X，这为验证团队带来的是一个结构上真正不同的待验证对象，而不只是同一个接口的“更快版本”。</p><p>验证需要考量：更高数据速率下的运行、动态电压频率调整（DVFS）行为、自适应数据流量与突发长度处理，以及标准内置的可靠性与数据保护机制。</p><p>从验证角度看，这种复杂性来自性能、功耗管理与严格协议行为三者的叠加。系统可能需要在保持数据完整性与预期时延的前提下在多个<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>状态之间切换。也可能需要在不超过功耗或散热约束的情况下支持高吞吐访问模式，这意味着带宽利用率与低功耗运行不再是彼此独立的验证关注点，而是直接相互影响。</p><p>LPDDR6验证需要考量：</p><p>·子通道与I/O组织，包括独立的数据路径与命令/地址路径</p><p>·初始化与训练行为</p><p>·更高数据速率下的运行与自适应突发长度处理</p><p>·覆盖各种电源状态的动态电压频率调整（DVFS）</p><p>·刷新与数据保持（reten<a href="https://www.elecfans.com/tags/ti/" target="_blank"><u>ti</u></a>on）行为</p><p>·可靠性与数据保护机制</p><p>·带宽利用率与系统功耗策略之间的互动</p><p>SmartDV提供支持DFI的LPDDR6 VIP，用于验证JESD209-6定义的全新子通道架构与电源状态行为；同时针对仍在沿用上一代标准的团队，提供支持DFI的LPDDR5/5x VIP以及相关设计IP产品（如LPDDR5控制器IP）。随着该类内存标准的持续演进，这些解决方案有助于建立可复用的验证基础。</p><p><em>LPDDR6使电源状态确认变得更为重要</em></p><p>LPDDR6与支持AI的系统密切相关，因为许多设计需要更高的内存性能，但又不能进入数据<a href="https://m.hqchip.com/tags" target="_blank"><u>中心</u></a>加速器那样的功耗区间。这就带来了围绕“状态转换”而不仅是“事务”的验证挑战。</p><p>验证规划应考量接口在活动、空闲、低功耗以及转换等状态下的行为。这些方面的缺陷往往难以复现，因为它们可能依赖于精确的时序、数据流量模式、电压与频率行为或电源管理序列。正因如此，面向LPDDR6的验证应尽早规划，并具备足够覆盖率，不仅要验证协议事务，还要验证那些决定内存子系统何时以及如何切换工作状态的系统策略。</p><p><strong>为什么内存验证不能止于模块级测试？</strong></p><p><em>系统流量可能暴露隐藏问题</em></p><p>内存接口可能通过模块级（block-level）测试，却在SoC级数据流面前失效。在多个请求方可能同时访问内存的AI与HPC设计中，这一点尤为明显。</p><p>例如，加速器可能产生持续的读数据流，而处理器阵列发起混合的读/写操作，DMA引擎则通过芯片内部互连结构传输数据。如果验证没有考虑这些重叠行为，设计在孤立环境下看似稳定，但在集成负载条件下就会失效。</p><p>系统级内存验证应评估：</p><p>·数据流仲裁与优先级</p><p>·竞争情况下的时延</p><p>·覆盖各种并发事务的数据完整性</p><p>·与缓存、互连结构和DMA逻辑之间的交互</p><p>·复位、恢复与电源转换期间的行为</p><p>·对性能敏感的边角场景（corner case）</p><p>当内存性能直接与产品级要求挂钩时，这些情况尤为重要。</p><p><em>可复用的VIP有助于保持跨项目的一致性</em></p><p>AI与HPC芯片项目通常包含多个设计变体、平台修改版本或衍生SoC。为每个项目重建内存验证基础设施会拖慢开发进度，并增加覆盖率不一致的风险。</p><p>可复用的VIP可支持团队去建立一个可跨项目扩展的验证基础。当同一组织同时覆盖多种内存标准、或需要支持平台的多代产品时，这一点尤其有价值。</p><p>关于这一更广泛的原则，可参阅《可复用验证IP如何支撑可扩展的SoC验证？》。</p><p><strong>DDR、HBM与LPDDR验证共同的风险领域</strong></p><p><em>时序、训练与协议符合性仍是核心</em></p><p>HBM与LPDDR6在架构目标上并不相同，但它们却与基于DDR的系统有许多相同的验证风险领域，如时序确认、初始化、训练、刷新行为、命令序列以及协议符合性等，它们在各类现代化内存接口中仍是核心议题。</p><p>这就是为什么致力于HBM与LPDDR的团队也应关注DDR验证中积累的经验。随着内存标准不断提升带宽、并行度与电源状态复杂性，验证环境需要更精确的激励、更强的检查能力与更好的覆盖率。</p><p>对于评估DDR相关设计与验证需求的团队，SmartDV提供DDR6 VIP、DDR5 VIP、DDR4 VIP以及DDR5控制器IP。</p><p><em>现有DDR内容仍然支撑内存主题集群</em></p><p>本文对HBM与LPDDR6的讨论建立在若干已有的内存验证主题之上，而非取代它们。关注更广泛DDR验证策略的团队，也可参考以下相关资源：</p><p>《现代芯片设计中的DDR验证挑战》</p><p>《为什么DDR接口需要专业化的验证？》</p><p>《为什么DDR5验证比DDR4验证更复杂？》</p><p>《模型如何提升验证准确性？》</p><p>这些相关的内容强化了同一内存验证主题集群，同时使本文得以聚焦于AI、HPC、HBM与LPDDR6的具体问题。</p><p><strong>团队在选择内存验证IP时应关注什么？</strong></p><p><em>协议感知的激励与检查</em></p><p>内存验证IP应足够深入地理解协议，从而能够产生有意义的数据流、监测接口行为并标记违规。对于先进内存系统，仅仅检查基本的总线活动是不够的。</p><p>团队应评估该VIP是否支持：</p><p>·符合协议的激励生成</p><p>·时序与命令序列检查</p><p>·面向有意义场景的功能覆盖率</p><p>·错误注入与恢复确认</p><p>·可配置的工作模式</p><p>·与基于UVM的验证环境的集成</p><p>·压力测试与边角场景测试支持</p><p>对于已在使用结构化验证环境的团队，可参阅《UVM测试平台架构与验证IP集成》。</p><p><em>提供覆盖完整验证生命周期的支持</em></p><p>先进的内存验证还应在完整的开发生命周期中提供连续的支持。仿真是必不可少的，但内存行为也可能需要通过硬件仿真（emulation）、<a href="https://www.elecfans.com/soft/data/30-91/" target="_blank"><u>FPGA</u></a>原型验证和硅后调试（post-silicon bring-up）来确认。</p><p>当验证资产能够在这些阶段之间复用或保持一致时，团队更有可能从早期仿真到真实硬件确认全过程维持一致性。这对于内存子系统而言尤其重要，因为后期的调试往往代价高昂且耗时。</p><p><strong>HBM与LPDDR6验证是战略性问题，而非次要事项</strong></p><p><em>内存行为直接影响产品性能</em></p><p>在AI与HPC芯片设计中，内存行为与产品性能直接相关。带宽、时延、能效和数据完整性都会影响系统能否达成既定的工作负载目标，这使内存验证成为开发中的战略组成部分，而不是排在互连与处理器互连结构之后的次要问题。</p><p>SmartDV的内存验证产品组合覆盖HBM、LPDDR与DDR标准，帮助团队为日益复杂的内存子系统构建了可复用的验证环境。</p><p>随着AI与HPC平台持续扩展，那些尽早规划协议覆盖率、真实数据流与电源状态行为的团队，将更有能力降低集成风险，并以更强的信心把先进设计推向量产。</p><p><strong>总结</strong></p><p>HBM和LPDDR6在AI、HPC、边缘AI、汽车及其他高性能芯片设计中正变得日益重要。在这些领域，内存带宽、时延、能效和数据完整性直接影响系统行为。</p><p>对验证团队而言，这些内存接口带来的挑战已超出基础的读写验证。HBM验证必须考虑到高带宽数据流、通道行为、时序、调度、刷新、错误处理以及与SoC互连结构的集成。LPDDR6验证则在电源状态转换、能效、训练、数据保持和系统级功耗策略方面带来额外压力。协议感知的内存验证IP可帮助工程团队更早、更一致地验证这些行为。</p></div>]]></description></item><item>    <title><![CDATA[别再瞎搭RTD测温电路了！MAX31865硬件+固件设计踩坑全指南]]></title>    <link>https://www.elecfans.com/d/9025018.html</link>    <guid>https://www.elecfans.com/d/9025018.html</guid>    <pubDate>2026-12-09 17:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9025018" value="https://file1.elecfans.com/web2/M00/3A/60/poYBAGJDtYaAMT75AA0lXejKdSw999.pdf"/><h1>别再瞎搭RTD测温电路了！MAX31865硬件+固件设计踩坑全指南</h1>
+<p>做工业测温这么多年，以前搭分立RTD电路的坑我是踩遍了：恒流源温漂飘到妈不认、运放失调电压校准半天、布线稍微不对就引入工频干扰，最后成本没省多少，精度还达不到要求。直到后来用上<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>（现在归<a href="https://bbs.elecfans.com/group_907" target="_blank"><u>ADI</u></a>了）的MAX31865，我才知道什么叫专业的事交给专业的芯片做，今天就把我前后用了十几次这个片子的经验全分享出来。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9025018" target="_blank">MAX31865.pdf</a></p>
+<h2>为什么选MAX31865？核心特性直接戳中痛点</h2>
+<p>先给没用过的朋友简单唠下这个芯片的核心优势，都是我们硬件<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>实打实关心的点：</p>
+<ul>
+<li>全适配RTD：支持PT100到PT1000的铂<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>，2/3/4线接法通吃，不用改外围电路换个<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置就行</li>
+<li>精度够打：15位Σ-Δ <a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>，标称温度分辨率0.03125℃，全工况下总误差最大0.5℃，普通工业场景完全够用</li>
+<li>耐造：<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>输入脚自带±45V过压保护，工业现场接错线也不容易烧片子，省了多少售后成本懂的都懂</li>
+<li>省开发：内置了RTD开路/短路/过压检测、50/60Hz工频滤波，不用自己写<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>做这些脏活累活</li>
+<li><a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>简单：标准SPI接口，普通<a href="https://m.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>都能驱动，IO占用少</li>
+</ul>
+<hr/>
+<h2>硬件设计这些坑别踩，我替你们交过学费了</h2>
+<h3>1. 参考电阻是精度的根，别瞎凑</h3>
+<p>MAX31865是比例式测量，参考电阻的精度直接决定了测温精度，别图便宜拿个普通1%电阻就往上焊：</p>
+<blockquote>
+<p>最优选型规则：参考电阻阻值 = 4倍RTD 0℃标称阻值，比如PT100选400Ω，PT1000选4kΩ
+精度要求至少0.1%，温漂≤25ppm/℃，优先选<a href="https://www.hqchip.com/app/1102" target="_blank"><u>金属膜</u></a>电阻，我一般用0.1%、10ppm级的，成本也就几毛钱，换来的精度提升香得很</p>
+</blockquote>
+<p>我早年踩过这个坑，用了个1%的400Ω电阻，室温下测出来就差了2℃，调了半天软件才发现是参考电阻的锅，纯纯浪费时间。</p>
+<h3>2. 接线方式按需选，别盲目上4线</h3>
+<table>
+<thead>
+<tr>
+<th>接线方式</th>
+<th>适用场景</th>
+<th>注意事项</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2线</td>
+<td>RTD距离芯片&lt;30cm，对精度要求不高</td>
+<td>线阻会直接叠加到RTD阻值上，PT100每0.4Ω线阻就会带来1℃误差</td>
+</tr>
+<tr>
+<td>3线</td>
+<td>工业现场最常用，中远距离测温</td>
+<td>要求三根导线的线阻尽量一致（用同规格同长度的线），可以抵消大部分线阻误差</td>
+</tr>
+<tr>
+<td>4线</td>
+<td><a href="https://m.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>测温场景，比如实验室设备、计量仪器</td>
+<td>完全消除线阻影响，哪怕线长2米也不会影响精度</td>
+</tr>
+</tbody>
+</table>
+<h3>3. 布线和<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>的细节决定稳定性</h3>
+<ul>
+<li>电源：VDD（模拟3.3V）和DVDD（数字3.3V）分别接0.1μF陶瓷去耦电容，尽量靠近引脚摆放，减少引线电感</li>
+<li>地：模拟地和数字地单点连接，不要分开铺平面最后乱接，容易引入地弹噪声</li>
+<li>输入线：RTD的差分输入线尽量走等长等宽的差分对，远离强电、高频走线，怕干扰可以在RTDIN+和RTDIN-之间并联100nF滤波<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>，但电容不要超过1μF，不然会增加建立时间，上电或者故障恢复后需要多等几秒再读数据</li>
+</ul>
+<hr/>
+<h2>固件开发避坑指南，看了少改3天Bug</h2>
+<h3>1. SPI配置别搞错模式</h3>
+<p>MAX31865支持SPI模式1和3，核心要求是<strong>CPHA必须设为1</strong>，<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>频率最高5MHz，普通MCU的SPI外设完全能跑。注意地址字节的最高位是读写标志位：1=写操作，0=读操作，多字节读写的时候地址会自动递增，不用每次都发地址，读RTD数据的时候直接连续读两个字节就行，非常方便。</p>
+<h3>2. 转换模式按需选，低功耗和性能可以兼顾</h3>
+<ul>
+<li>连续转换模式：适合对刷新率要求高的场景，配置完之后芯片自动循环转换，DRDY引脚拉低就说明有新数据，不用MCU轮询，刷新率最高接近50Hz</li>
+<li>单发转换模式：适合低功耗电池供电场景，需要测温的时候再开偏置、启动一次转换，转换完就关偏置，休眠<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>只有1.5mA，功耗比连续模式降了一半多</li>
+</ul>
+<p>要注意：单发模式下如果之前关了偏置，开了偏置之后要等输入RC网络的10.5倍时间常数再启动转换，不然数据不准。</p>
+<h3>3. 温度换算别只会用简化公式</h3>
+<p>datasheet里给的<code>温度≈<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>C_CODE/32 - 256</code>只是懒人公式，在-100~+100℃范围内误差就有1.5℃左右，只适合凑活用：</p>
+<blockquote>
+<p>要高精度就两个方案：
+① 用Callendar-Van Dusen方程计算，适合测温范围宽的场景，就是运算量稍微大点
+② 提前做个电阻-温度查找表，直接查表，速度快精度高，我一般在MCU Flash里存个1℃步长的表，插值一下精度完全够用</p>
+</blockquote>
+<p>另外一定要注意：RTD数据寄存器的最低位是故障标志位，换算的时候要先把这一位清掉再算，不然会出来奇怪的跳点。</p>
+<h3>4. 自带的故障检测真的香，一定要用上</h3>
+<p>这个芯片自带的故障检测功能我吹爆，不用自己写复杂的判断逻辑，读一下故障寄存器就能知道问题：</p>
+<ul>
+<li>RTD开路、短路、线接反</li>
+<li>输入过压/欠压</li>
+<li>参考电阻异常</li>
+</ul>
+<p>我之前做工业现场的项目，工人接错线，设备直接上报“RTD开路”，远程就知道问题在哪，不用跑现场拿<a href="https://www.elecfans.com/v/tag/796/" target="_blank"><u>万用表</u></a>量，省了多少差旅成本。</p>
+<hr/>
+<h2>实测性能给大家做个参考</h2>
+<p>我之前做的一个实验室温控设备，用的是MAX31865+A级PT100+4线接法+400Ω 0.1% 10ppm参考电阻，实测：</p>
+<ul>
+<li>0℃冰水混合物：误差≤0.08℃</li>
+<li>100℃沸水：误差≤0.15℃</li>
+<li>-40℃低温箱：误差≤0.2℃</li>
+</ul>
+<p>完全符合工业级的精度要求，比我之前自己搭的恒流源+ADS1115的方案省了一半<a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>面积，成本还低了30%。</p>
+<hr/>
+<h2>总结</h2>
+<p>如果你要做RTD测温，不管是工业温控、医疗设备还是<a href="https://bbs.elecfans.com/group_52" target="_blank"><u>仪器仪表</u></a>，MAX31865都是闭眼选的方案，集成度高、耐造、开发快，比自己搭分立电路少踩太多坑。唯一要注意的就是参考电阻和布线的细节，做好了精度完全够打。</p>
+<p>大家用MAX31865的时候还踩过什么奇葩坑？欢迎评论区交流~</p>]]></description></item><item>    <title><![CDATA[踩坑总结：MAX6697 7路温度监控芯片在服务器热管理中的实战指南]]></title>    <link>https://www.elecfans.com/d/9025023.html</link>    <guid>https://www.elecfans.com/d/9025023.html</guid>    <pubDate>2026-12-09 17:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9025023" value="https://file1.elecfans.com/web2/M00/6F/D8/poYBAGNH6nyAKSYaAAOrlL_-e-o748.pdf"/><h1>踩坑总结：MAX6697 7路温度监控芯片在服务器热管理中的实战指南</h1>
+<p>最近手上的x86服务器主板项目要做多点位温度监控，<a href="https://m.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>、内存、PCH、<a href="https://www.hqchip.com/app/1705" target="_blank"><u>电源模块</u></a>加起来6个外部点，还要测板上自身的温度，翻了一圈<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>的料，选了MAX6697这颗7通道的<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>，前前后后调了快两周，踩了不少坑，整理出来给大家参考，省得后来人走弯路。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9025023" target="_blank">MAX6697.pdf</a></p>
+<hr/>
+<h2>一、为什么选MAX6697？</h2>
+<p>先给没接触过的兄弟简单说下这颗料的核心能力，我当初选它主要是这几点刚好戳中需求：</p>
+<ol>
+<li><strong>通道数刚好匹配</strong>：1路本地（监测芯片自身温度）+6路外部<a href="https://m.hqchip.com/app/1554" target="_blank"><u>二极管</u></a>测温，刚好覆盖我6个外部点位，不用做多颗级联，省BOM也省布线空间</li>
+<li><strong>精度够工业级用</strong>：+60~+100℃区间外部二极管精度±1℃，全温范围-40~+125℃也有±3℃，我们服务器正常工作温度就在40~90℃，完全够用</li>
+<li><strong>两路告警输出省IO</strong>：ALERT做普通超温中断给BMC，OVERT直接接风扇控制的硬逻辑，不用BMC参与就能触发风扇全速或者降频，失效安全做得很到位</li>
+<li><strong>SMBus<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>省事</strong>：标准<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>兼容，BMC自带的SMBus<a href="https://m.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>直接驱，不用额外写<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>时序，省固件工作量</li>
+<li><strong>封装友好</strong>：20脚QSOP/<a href="https://m.hqchip.com/app/1593" target="_blank"><u>TSS</u></a>OP，板上随便找个空隙就能塞，对高密度主板非常友好</li>
+</ol>
+<h3>关键参数划重点（别踩我踩过的坑）</h3>
+<table>
+<thead>
+<tr>
+<th>参数项</th>
+<th>数值</th>
+<th>注意事项</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>供电范围</td>
+<td>3.0~5.5V</td>
+<td>直接接3.3V standby<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>就行，上电就开始采样，不用配置就有基础监控能力，fail safe特性很稳</td>
+</tr>
+<tr>
+<td>待机电流</td>
+<td>30μA</td>
+<td>关闭<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>进入待机可以降到15μA以下，对待机功耗有要求的场景非常友好</td>
+</tr>
+<tr>
+<td>工作<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a></td>
+<td>~800μA</td>
+<td>正常采样的时候功耗可以忽略不计</td>
+</tr>
+<tr>
+<td>通道1分辨率</td>
+<td>11bit（0.125℃步进）</td>
+<td>要<a href="https://m.hqchip.com/app/1252" target="_blank"><u>高精度</u></a>的点就接通道1，比如CPU核心测温，其他通道都是8bit 1℃步进，足够测内存、电源这种对精度要求不高的点</td>
+</tr>
+<tr>
+<td>外部二极管适配</td>
+<td>优化n=1.008</td>
+<td>大部分CPU内置的测温二极管都是这个值，不用额外校准，要是用离散三极管记得算ideality factor的补偿</td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2>二、硬件设计踩坑实录</h2>
+<p>这部分是我踩坑最多的地方，datasheet写得有点散，我整理成几个必做的点：</p>
+<h3>1. 外部测温二极管选型/接线</h3>
+<ul>
+<li>优先用目标芯片内置的测温二极管，比如CPU、PCH自带的，不需要额外加器件，精度也最高</li>
+<li>要用离散三极管的话，选NPN型（比如3904），基极和集电极短接成二极管用，别用大功率管，我试过用TO92的大功率管，误差能到3℃以上，就用SOT23小<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>管就行，我实测CMPT3904误差在±1℃以内</li>
+<li>接线注意：<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>DXP</u></a>接阳极（发射极），DXN接阴极（短接的基极+集电极），接反了直接读出来127℃，别问我怎么知道的</li>
+<li>不用的通道直接把DXP接VCC或者悬空，别接地，不然会触发故障告警，记得上电第一件事把不用的通道的ALERT和OVERT mask掉，不然会误触发中断，我一开始没mask，ALERT一直跳，查了半天才发现是没用的通道报故障</li>
+</ul>
+<h3>2. 走线规则（重中之重，误差大半都是走线的锅）</h3>
+<ul>
+<li>DXP和DXN必须成对走平行等长，长度尽量短，最多不要超过20cm，我试过走30cm，加了屏蔽也有2℃左右的误差</li>
+<li>绝对不能挨着高速信号线走，比如PCIe<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>、<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>数据线，我之前走线的时候没注意，DXN线挨着DDR的时钟线走了5cm，测出来温度跳变15℃以上，后来改了走线加了<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>才好</li>
+<li>最好给DXP/DXN的线两边加接地保护线，实测加了之后抗干扰能力提升很多：
+<pre><code>GND  |  DXP  |  DXN  |  GND
+10mil  10mil  10mil  10mil</code></pre></li>
+<li>每对DXP/DXN之间加2200pF的滤波电容，不要超过3300pF，太大会导致采样不准，要是用了屏蔽线可以适当减小或者去掉这个电容</li>
+<li>长距离走线用屏蔽双绞线，屏蔽层只在MAX6697端接地，远端悬空，10米以内的话误差不会超过1℃</li>
+</ul>
+<h3>3. 电源和外围电路</h3>
+<ul>
+<li>VCC脚加0.1μF的陶瓷去耦电容，尽量靠近管脚，要是电源上纹波大，可以串个47Ω的<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>，我没串也没出问题，看你板上电源质量</li>
+<li>ALERT和OVERT都是开漏输出，记得上拉10k电阻到3.3V，上拉电压不要超过5.5V就行</li>
+<li>13、14脚是NC，必须接地，别悬空，不然会有莫名其妙的问题</li>
+</ul>
+<hr/>
+<h2>三、固件配置注意事项</h2>
+<p>硬件没问题之后，固件调起来就很快了，几个关键的配置点说下：</p>
+<ol>
+<li><strong>通道1的特殊功能</strong>：
+<ul>
+<li>可以开快速采样模式，配置<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>1的bit4置1，这样通道1的采样频率翻倍，适合测CPU这种温度变化快的点，但是开了之后整轮7个通道的采样时间会翻好几倍，不需要的话别开</li>
+<li>串阻抵消功能，配置寄存器1的bit3置1，可以抵消最多100Ω的串联电阻，走线长或者二极管内阻大的话一定要开，我开了之后通道1的精度提升了0.8℃，就是采样时间多125ms，完全可以接受</li>
+</ul></li>
+<li><strong>告警阈值配置</strong>：
+<ul>
+<li>7个通道都有独立的ALERT阈值，通道1、4、5、6有独立的OVERT阈值，建议ALERT设比工作温度高5℃，OVERT设比最大工作温度高10℃，OVERT触发之后有4℃的回差，不用自己做逻辑</li>
+<li>上电默认阈值不是通用值，别直接用默认的，一定要自己根据需求改</li>
+</ul></li>
+<li><strong>故障检测</strong>：
+状态寄存器3可以读每个外部通道的故障状态，开路、短路都会报，轮询的时候顺便读一下，避免二极管坏了读错温度</li>
+<li><strong>寄存器读取注意</strong>：
+通道1的11bit温度要先读扩展寄存器（地址0x09），再读高字节寄存器（地址0x01），不然高字节会被新的采样数据覆盖，导致精度丢失</li>
+</ol>
+<hr/>
+<h2>四、实测效果</h2>
+<p>我现在的配置是：通道1接CPU内置二极管，开串阻抵消，精度稳定在±0.5℃，通道2~6接内存、PCH、电源模块，精度±1℃以内，ALERT接BMC的GPIO中断，OVERT接风扇控制的硬逻辑，跑了72小时稳定性测试，没有误触发，也没有漏报过温。</p>
+<h2>最后聊聊</h2>
+<p>这颗料整体来说还是挺好用的，适合服务器、工作站、工业<a href="https://m.elecfans.com/v/tag/1247/" target="_blank"><u>电脑</u></a>这种需要做多点位温度监控的场景，唯一的缺点就是美信的货最近交期有点长，建议备货的时候多留点余量。</p>
+<p>大家用这颗芯片有没有碰到过什么奇葩问题？我之前碰到过低温下ALERT误报，后来发现是阈值设得太接近工作温度，加了1℃的余量就好了，欢迎评论区聊聊你们的踩坑经历~</p>]]></description></item><item>    <title><![CDATA[踩过无数测温方案的坑后，我终于找到多节点1-Wire测温的最优解：DS1825]]></title>    <link>https://www.elecfans.com/d/9025024.html</link>    <guid>https://www.elecfans.com/d/9025024.html</guid>    <pubDate>2026-12-09 17:15:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9025024" value="https://file1.elecfans.com/web2/M00/70/6C/pYYBAGNH6MeALZcnAAR8p3W-vdI879.pdf"/><h1>踩过无数测温方案的坑后，我终于找到多节点1-Wire测温的最优解：DS1825</h1>
 <p>前阵子做机房16个机柜的温度监控项目，最早选的是大家都熟的DS18B20，结果踩了个大坑：每次换<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>都要重新扫<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>号、更新ROM和机柜位置的映射表，现场运维的人根本搞不定，每次都要我远程改代码，折腾死了。直到翻<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>的 datasheet 挖到了DS1825，简直是为这种多节点测温场景量身定做的，今天就给大家聊聊这个被很多人忽略的宝藏芯片。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9025024" target="_blank">DS1825.pdf</a></p>
 <hr/>
 <h2>一、DS1825到底比常规1-Wire温度计香在哪？</h2>
@@ -1648,336 +1887,4 @@ TrendForce集邦咨询认为，这并非AI需求衰退，而是区域、应用�
 <p style="text-indent:2em;">
 	比亚迪半导体已深耕影像模组领域15年，从消费电子、智能家电延伸至车载电子等，服务于多家国内外客户。从车前、车身到座舱，从常规路况到恶劣环境，比亚迪半导体以“芯片+模组+整车应用”的垂直整合模式与多品类、高性能车载影像产品，构建起完整的车载智能感知体系。</p>
 <p style="text-indent:2em;">
-	看得见的是无死角的视野，看不见的是背后的用心。比亚迪半导体COB环视、周视、前视影像模组方案，以稳定可靠的影像感知能力，持续赋能智能汽车向高阶化、安全化发展。</p>]]></description></item><item>    <title><![CDATA[小华半导体推出光模块专用MCU芯片HC32F478]]></title>    <link>https://www.elecfans.com/d/9024777.html</link>    <guid>https://www.elecfans.com/d/9024777.html</guid>    <pubDate>2026-12-09 15:50:00</pubDate>    <description><![CDATA[<p>
-	面向800G/1.6T/3.2T的国产光模块管理<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>新选择</p>
-<p>
-	<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>算力浪潮下，数据<a href="https://m.hqchip.com/tags" target="_blank"><u>中心</u></a><a href="https://www.elecfans.com/v/tag/1392/" target="_blank"><u>交换机</u></a><a href="https://www.hqchip.com/app/1808" target="_blank"><u>端口</u></a>速率一路从400G走向800G、1.6T，3.2T的路线图也已经清晰。聚光灯往往打在光芯片、<a href="https://m.hqchip.com/app/1847" target="_blank"><u>驱动器</u></a>和<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>TI</u></a>A上，但真正决定模块能否被交换机稳定识别、能否在热插拔与温度扰动中保持性能的，是那颗不起眼的管理MCU。</p>
-<p>
-	对模块厂商来说，高速率意味着更高的端口密度、更窄的板级空间和更严苛的可靠性要求。过去靠外置器件拼凑的管理方案，正在被高度集成的专用MCU取代。一颗芯片能否把<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>、<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>输出、逻辑处理和安全能力装进同样的封装里，直接影响产品的验证周期和量产一致性。</p>
-<p>
-	面向O<a href="https://www.hqchip.com/app/1687" target="_blank"><u>SFP</u></a>、QSFP-DD等下一代高速封装，小华<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>（XHSC）推出光模块专用MCU HC32F478。它以200MHz Cortex-M4（集成FPU）内核、1MB Flash、集成了I3C和MDIO接口、硬件加密与超小FCCSP封装，回应高速光模块在空间、接口、可靠性与安全上的多重约束。</p>
-<p>
-	一、光模块越高速，“管理”越不能掉链子</p>
-<p>
-	光模块里的MCU不处理高速数据，却承担上电初始化、DDM数字诊断、<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>C温控、激光器偏置、告警上报、参数校准和身份识别等关键任务。速率越高、通道越密，这些任务越复杂：</p>
-<p>
-	管理接口要与OSFP/QSFP-DD/CMIS等新协议对接，同时兼容存量<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>生态；</p>
-<p>
-	板级空间被极限压缩，封装尺寸和多电平供电成为硬约束；</p>
-<p>
-	告警与保护必须在毫秒级响应，不能完全依赖<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>轮询；</p>
-<p>
-	模块身份<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>与固件安全，正在从“加分项”变成“必答题”。</p>
-<p>
-	这些痛点，正是HC32F478的设计原点。</p>
-<p>
-	二、HC32F478：为800G到3.2T而设计</p>
-<p>
-	作为小华光模块MCU产品线的新成员，HC32F478与已量产的HC32F472形成高低搭配：前者面向800G/1.6T/3.2T高速场景，后者覆盖10G~400G主流应用。公开资料显示，HC32F478目前处于送样阶段，典型参数如下：</p>
-<table style="width:527px;margin-left:6pt;border-collapse:collapse;"><thead><tr><td style="border:1pt solid rgb(216,227,239);background:rgb(238,244,251);padding:6pt;" width="277">
-				<b>项目</b></td>
-			<td style="border-width:1pt 1pt 1pt medium;border-style:solid solid solid none;border-color:rgb(216,227,239) rgb(216,227,239) rgb(216,227,239);background:rgb(238,244,251);padding:6pt;" width="432">
-				<b>HC32F478</b><b>关键规格</b></td>
-		</tr></thead><tbody><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				内核与主频</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				<a href="https://m.hqchip.com/app/1378" target="_blank"><u>Arm</u></a> Cortex-M4（集成FPU），最高200MHz</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				存储</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				1024KB双Bank Flash+256KB S<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>，均带ECC</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				管理接口</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				I3C (<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>R 12.5MHz,支持主机和从机模式)+1路MDIO</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				模拟资源</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				8路独立12位<a href="https://www.elecfans.com/tags/dac/" target="_blank"><u>DAC</u></a>，单通道10mA驱动</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				逻辑与IO</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				16单元PLA可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a>逻辑阵列，<br/>
-				GPIO_LP支持1.2V~3.63V独立供电</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				安全</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				PKE/SKE/HASH/TRNG，支持SM2/SM4/<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>RS</u></a>A/AES/SHA-256</td>
-		</tr><tr><td style="border-width:medium 1pt 1pt;border-style:none solid solid;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="277">
-				封装</td>
-			<td style="border-width:medium 1pt 1pt medium;border-style:none solid solid none;border-color:rgb(216,227,239) rgb(216,227,239);background:transparent;padding:6pt;" width="432">
-				BGA64、FCCSP72/80/81封装</td>
-		</tr></tbody></table><p>
-	三、五个硬核亮点，直击设计痛点</p>
-<p>
-	（一）I3C与MDIO配齐，新旧协议都照顾</p>
-<p>
-	HC32F478集成1路I3C，支持SDR主机和从机模式模式、SCL最高12.5MHz，并支持动态地址分配、带内中断与热插拔请求；片上另有3路I2C，便于承接存量设计。其MDIO接口遵循IEEE 802.3 Clause 45，可由硬件接收和发送完整MDIO帧，无需软件逐帧干预；配合1.2V~3.63V独立供电IO域，可适配光模块中的多电平系统。</p>
-<p>
-	（二）200MHz Cortex-M4+1MB存储，复杂<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>从容承载</p>
-<p>
-	更高的主频与集成FPU的Cortex-M4内核，让校准算法、数字诊断和协议栈处理更从容；1024KB双Bank Flash与256KB SRAM为CMIS等复杂管理协议预留充足空间，另有4KB掉电保持SRAM。Flash与SRAM均支持ECC（纠一检二），有助于降低高速模块长期运行中的软错误风险。</p>
-<p>
-	（三）8路DAC加PLA，模拟控制与硬件告警一体化</p>
-<p>
-	8路独立12位DAC单通道驱动能力达10mA，适合TEC控制与激光器偏置调节；软件复位或<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>复位产生时DAC输出保持，避免异常重启过程中的控制量跳变。片内16单元PLA提供256种可编程逻辑，可在硬件层面处理告警与状态<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，无需CPU持续干预，让关键保护路径更短、更确定。</p>
-<p>
-	（四）多电平IO与FCCSP封装，适配高密度布局</p>
-<p>
-	GPIO_LP端口支持1.2V~3.63V独立供电（VCCIO范围1.08V~3.63V），能够适配光模块中并存的多种电平域，无需Level Shifter可以直接跟<a href="https://www.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>相连。BGA64、FCCSP72/80/81等小尺寸封装则直面高密度端口的板级空间压力，为散热与器件排布争取更多余量。</p>
-<p>
-	（五）硬件安全引擎，为模块身份识别铺路</p>
-<p>
-	HC32F478集成PKE/SKE/HASH/TRNG加密协处理模块，支持SM2、SM4、RSA、AES与SHA-256等算法，可为模块身份认证类应用提供硬件基础。相比纯软件实现，硬件加速在占用更少CPU资源的同时，也让密钥与身份数据的处理更规范。</p>
-<p>
-	四、从10G到3.2T：组合式选型更务实</p>
-<p>
-	在同一产品家族内，HC32F472已量产，覆盖10G~400G，采用Cortex-M4 120MHz、512KB Flash/64KB SRAM，提供QFN32/BGA64封装，支持MDIO、PLA与8通道高驱动DAC；HC32F478则补齐I3C、ECC存储、硬件公钥加速与超小封装，向上支撑800G到3.2T。对模块厂商而言，这意味着从成熟速率向高速率演进时，可以沿用熟悉的开发生态与外设逻辑，降低跨平台迁移成本。</p>
-<p>
-	公开信息还显示，小华HC32F472/HC32F478系列已面向光模块场景形成国产MCU方案，并可通过引脚兼容方式对标部分进口型号，支持TEC温控逻辑、DDM实时监测、I2C<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>交互、告警上报与参数校准等典型功能，为供应链国产化提供了多一种选择。</p>
-<p>
-	五、典型应用场景：从开机到退出的全链路管理</p>
-<p>
-	在上电阶段，HC32F478可完成模块类型识别、EEP<a href="https://www.elecfans.com/tags/rom/" target="_blank"><u>ROM</u></a>参数读取与激光器初始偏置设置；运行阶段，片内<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>与DAC配合PLA，持续完成温度、电压、<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>等DDM量的监测与闭环调节；当出现欠压、过温或激光功率异常时，硬件逻辑可先行拉告警、必要时关断输出，再由CPU记录故障状态；热插拔过程中，复位保持输出可减少控制量突变对光路的冲击。对系统侧而言，这些动作共同决定了模块“插上去能不能认、认了以后稳不稳”。</p>
-<p>
-	在国产化替换项目中，这类高集成专用MCU的价值还体现在外围器件精简上：片上DAC与PLA减少外置模拟与逻辑器件，硬件加密降低对安全芯片的依赖，引脚兼容方案则有助于缩短原理图改版与软件适配时间。当然，替代是否顺畅仍取决于具体模块的协议版本、供电结构与认证清单，建议以样机验证结果为准。</p>
-<p>
-	六、结语</p>
-<p>
-	高速光模块的竞争，最终会落到“每一毫米、每一毫安、每一次响应”的细处。HC32F478把200MHz算力、高速管理接口、精密模拟输出、硬件安全和小尺寸封装整合进一颗专用MCU，为800G/1.6T乃至3.2T模块设计提供了一个值得评估的国产选项。</p>
-<p>
-	对正在规划下一代光模块的软硬件团队来说，现在正是评估送样、验证替代路径的窗口期。建议结合目标模块的协议版本、供电架构与认证要求，尽早与原厂或授权代理对接样品和参考设计。</p>
-<p>
-	说明：文中参数依据HC32F478的公开资料整理；产品阶段、订购型号与封装选项以小华半导体官方<a href="https://www.elecfans.com/article/bbs/" target="_blank"><u>最新资料</u></a>为准。</p>]]></description></item><item>    <title><![CDATA[广电计量助力首批人形机器人国家标准发布]]></title>    <link>https://www.elecfans.com/d/9024781.html</link>    <guid>https://www.elecfans.com/d/9024781.html</guid>    <pubDate>2026-12-09 15:53:00</pubDate>    <description><![CDATA[<p>
-	核心导读</p>
-<p>
-	近日，由国家市场监督管理总局、国家标准化管理委员会批准发布，广电计量参编的国家标准《人形<a href="https://www.elecfans.com/soft/data/42-101/" target="_blank"><u>机器人</u></a>技术要求 第1部分：总则》（GB/T 48317.1—2026）正式发布，将于2027年4月1日起实施。</p>
-<p>
-	《人形机器人技术要求 第1部分：总则》是我国首批人形机器人国家标准，也是《人形机器人技术要求》系列标准的“总纲”，标准统一了术语定义、功能架构与<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>规范，系统规定了人形机器人的本体组成、安全要求以及功能要求，适用于人形机器人的研发、制造和应用全环节，为后续环境感知、决策规划等分部分标准的制定提供了顶层框架。该标准直击产业“认知不一、基准缺失”的痛点。对内上下游按同一把尺子对接，有效降低了研发试错与适配成本，避免了企业“重复造轮子”；对外则夯实国产人形机器人的规范化水平与国际话语权。</p>
-<p>
-	广电计量相关技术服务能力</p>
-<p>
-	作为《人形机器人技术要求 第1部分：总则》参编单位，广电计量深耕人形机器人及智能装备检测领域多年，紧扣特种机器人、<a href="https://m.elecfans.com/v/tag/144/" target="_blank"><u>工业机器人</u></a>、服务机器人与智能无人系统发展需求，搭建起材料—<a href="https://www.hqchip.com/ic/0" target="_blank"><u>元器件</u></a>—<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>—零部件—整机集成全链条计量检测体系，既可为行业提供对标新国标的总则符合性评估与检测服务，还能通过实验数据反向优化测试评价体系，确保评估结果与机器人实际作业性能高度匹配。部分服务能力如下：</p>
-<table><tbody><tr><td>
-				测评系统</td>
-			<td>
-				测试能力/项目</td>
-		</tr><tr><td>
-				智能感知系统</td>
-			<td>
-				通用指标测试、人体姿态估计、人脸识别、图像识别、物体识别、测距精度、角度分辨率、测温准确度、测温误报率、智能化等级评定等。</td>
-		</tr><tr><td>
-				决策<a href="https://www.elecfans.com/v/tag/8966/" target="_blank"><u>控制系统</u></a></td>
-			<td>
-				高性能算力芯片功能性测试、可靠性测试、安全性测试、算力芯片故障诊断和失效分析等。</td>
-		</tr><tr><td>
-				执行机构系统</td>
-			<td>
-				材料工艺质量测试、执行机构性能测试、路径控制性能测试、运动性能综合测试、可靠性与寿命测试等。</td>
-		</tr></tbody></table><br/>]]></description></item><item>    <title><![CDATA[汇川技术INO-F直线电机模组助力提高产线效率]]></title>    <link>https://www.elecfans.com/d/9024790.html</link>    <guid>https://www.elecfans.com/d/9024790.html</guid>    <pubDate>2026-12-09 15:55:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	离杠，腾空，翻转。落地——稳住了。漂亮！</p>
-<p style="text-indent:2em;">
-	看体操，最让人屏住呼吸的，往往是最后落地的那一瞬间。</p>
-<p style="text-indent:2em;">
-	跑得快，是能力；停得漂亮，是功夫。</p>
-<p style="text-indent:2em;">
-	产线上的精密设备，其实也在每天上演同样的画面。</p>
-<p style="text-indent:2em;">
-	01机器跑得越快，产线效率就越高吗？</p>
-<p style="text-indent:2em;">
-	在动力电池产线上，切叠机的取片机构带着极片高速移动，接近放片位置时开始减速。轴到位了，悬臂还晃不晃？这一片能不能放准？下一拍什么时候能接上？</p>
-<p style="text-indent:2em;">
-	运动结束，不等于工艺就绪。</p>
-<p style="text-indent:2em;">
-	算一趟运动的节拍，加速、运行、减速都要计时，减速后，等振动衰减到工艺允许范围的时间，也要算进去。</p>
-<p style="text-indent:2em;">
-	汇川 INO-F 采用振动抑制增益技术，在抑制<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>振动的同时，提升系统响应能力，让高速运动后的停稳更迅速。</p>
-<p style="text-indent:2em;">
-	少一点振动，少一点等待，前面争取到的速度才能真正变成产线上的效率。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/80/05/wKgzfmsZCoGABEiLAArJra-6AXk992.png" alt="e8d1c116-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	这背后，是汇川对直线运动的系统级思考。</p>
-<p style="text-indent:2em;">
-	汇川 INO-F 将模组本体、驱动、位置反馈与控制算法协同设计，让速度、精度和停稳表现一起优化。从选配交付到调试运行，减少设备全生命周期的不确定性。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/80/05/wKgzfmsZCoGAZXwNAAT_imq8nS4138.png" alt="e954b0ee-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	02客户只改一个尺寸，为什么整个项目都要跟着改？</p>
-<p style="text-indent:2em;">
-	“行程再长一点，安装空间还能不能再省一点？”</p>
-<p style="text-indent:2em;">
-	做设备，常常是一处规格变了，几项工作都得跟着动。行程加长，可能要重新选型、改图、核料。换个应用，防护要求也跟着变。<a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>设备要考虑洁净度，激光焊接设备还要考虑焊渣飞溅。</p>
-<p style="text-indent:2em;">
-	客户需要定制，设备厂需要确定的交期。两者一定矛盾吗？汇川给出的答案，是让定制尽可能变成配置。</p>
-<p style="text-indent:2em;">
-	汇川 INO-F 的选型工具基于 XBOM 模块化数据架构，把行程、负载、结构和防护等需求映射到已有的设计与物料。合作伙伴和设备厂确认需求后，系统自动生成销售 BOM 和对应图纸，减少重复选型、出图和核料的工作。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/7F/FC/wKgzfWsZCoKARjr4AAppY5HiXAA352.png" alt="e9bb45de-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	对于平台覆盖、技术方案已确认的配置型需求，INO-F 直线<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>模组最快 7 天交付。</p>
-<p style="text-indent:2em;">
-	同一套平台架构可延展出标准型、紧凑型、全封闭型和高洁净型四种产品形态，分别面向通用工况、安装空间受限、异物防护和高洁净度等需求。</p>
-<p style="text-indent:2em;">
-	不同形态共用电机型材等核心部件，减少重复设计与制造准备。对于有指定物料品牌要求的项目，XBOM 支持按客户认可的品牌名录快速选配。</p>
-<p style="text-indent:2em;">
-	让客户的个性化需求，不必每一次都从零开始。</p>
-<p style="text-indent:2em;">
-	03 从30分钟到3分钟，<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>的时间应该花在哪里？</p>
-<p style="text-indent:2em;">
-	模组装上设备，调试才真正进入工况。工装有多重、运动节拍有多快，都关系到这组参数合不合适。换了负载，工程师可能要重新看波形、调增益。到了批量交机，同样的工作又可能在几台设备上做一遍。</p>
-<p style="text-indent:2em;">
-	优秀工程师的价值，不应只是反复调出一组相似的参数。</p>
-<p style="text-indent:2em;">
-	INO-F 上电后，<a href="https://www.hqchip.com/app/1847" target="_blank"><u>驱动器</u></a>可自动读取模组内置参数。工程师用STUNE 智能调谐工具一键完成基础整定，再带着实际负载，在目标节拍下验证定位精度和停稳表现。</p>
-<p style="text-indent:2em;">
-	在客户现场的 <a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a> 钻孔机上，INO-F 约 3 分钟完成首次基础调试。传统方式首次调试的参考用时为 15-30 分钟。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/80/05/wKgzfmsZCoKANK42AANTz3WmNvM450.png" alt="ea24a740-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	对于负载和安装条件相近的同型设备，工程师还可以通过 STUNE一键复制已验证的参数，再逐台确认实际节拍和定位精度，减少重复整定。</p>
-<p style="text-indent:2em;">
-	从一台设备调得好，到一批设备更容易调得好。让工程师把更多精力留给工艺研究与设备优化。</p>
-<p style="text-indent:2em;">
-	视频已8倍速处理</p>
-<p style="text-indent:2em;">
-	04 当一根高速运动的轴突然失控，谁来踩刹车？</p>
-<p style="text-indent:2em;">
-	高速往返的直线轴，正常运行时要跑得稳、停得准。一旦发生飞车等异常运动，设备厂要回答的是另外两个问题。能不能及时发现异常？从异常发生到轴完全停止，还会走多远？</p>
-<p style="text-indent:2em;">
-	针对 20 余类典型异常运动场景，INO-F 设置了三道防线。</p>
-<p style="text-indent:2em;">
-	· 事前：源头防错。减少参数配置差错。</p>
-<p style="text-indent:2em;">
-	· 事中：安全监测。识别<a href="https://www.elecfans.com/tags/编码器/" target="_blank"><u>编码器</u></a>反馈和轴运动异常。</p>
-<p style="text-indent:2em;">
-	· 事后：受控停止。按故障类型执行相应的停机策略。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/7F/FC/wKgzfWsZCoKAIUaxAAcaM9BemV8985.png" alt="ea8819d8-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	在下图对比试验工况下，与原方案相比，INO-F 检出异常后的停机距离更短，从异常发生到轴完全停止的总距离也更短。这两项实测结果可供设备厂评估对应工况下的行程余量和机械防护。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/7F/FC/wKgzfWsZCoOACcN6AAL-NQTCyCQ641.png" alt="eaea7b32-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	05 安全，能不能做得更简单，也更经济？</p>
-<p style="text-indent:2em;">
-	安全功能落到整机上，还要考虑怎么接线。以切叠一体机为例，多根直线轴需要配置安全转矩关闭（STO）和安全限速（SLS）。汇川方案通过 FSoE 在同一 EtherCAT 网络上传输安全<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，可减少安全 <a href="https://www.elecfans.com/v/tag/323/" target="_blank"><u>PLC</u></a> 到各伺服轴的逐轴安全 I/O 硬接线，节省设备接线工时。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/80/05/wKgzfmsZCoOAeSk6AAR4YT0HKaA025.png" alt="eb4a1c68-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	SV680NS-SINT 驱动器与指定磁栅尺的组合已通过 TÜV SÜD（南德）功能安全<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>。 在证书覆盖的配置和适用条件下，设备厂可根据所需的安全功能选用这套组合，省去高价专用安全光栅尺的采购支出，降低设备总拥有成本（TCO）。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/80/05/wKgzfmsZCoOASWkNAAjrmGF4v-M650.png" alt="ebab5f00-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	制造业真正稀缺的，是确定性 </p>
-<p style="text-indent:2em;">
-	比一次跑得快更重要的，是能不能持续跑得快。比一台设备调得好更重要的，是能不能让一批设备都调得好。</p>
-<p style="text-indent:2em;">
-	让交付更有确定性。让调试更有确定性。让设备运行更有确定性。</p>
-<p style="text-indent:2em;">
-	赛场上，一次漂亮的收尾，就能赢得掌声。</p>
-<p style="text-indent:2em;">
-	产线上，同一个动作要在一台台设备上，日复一日地跑得稳、停得准。</p>
-<p style="text-indent:2em;">
-	跑得快，也要停得漂亮。</p>
-<p style="text-indent:2em;">
-	更多场景，更加安全，持续智能。</p>
-<p align="center">
-	<img src="https://file1.elecfans.com/web3/M00/7F/FC/wKgzfWsZCoSAZ4_gAAVnp_UMonY910.png" alt="ec08c294-f2b4-11f1-a3b8-92fbcf53809c.png"/></p>
-<p style="text-indent:2em;">
-	你的设备，真正的节拍瓶颈在哪里？欢迎分享现场经验。</p>
-<p style="text-indent:2em;">
-	· 看发布会：欢迎浏览系列视频切片，回顾产品演示与应用案例。</p>
-<p style="text-indent:2em;">
-	· 下载资料：扫描二维码，获取完整发布会 PPT</p>
-<p style="text-indent:2em;">
-	·预约试机：欢迎带上实际负载与工况，现场验证节拍、定位精度和停稳表现。</p>]]></description></item><item>    <title><![CDATA[智己全球首款内生安全量产车发布]]></title>    <link>https://www.elecfans.com/d/9024797.html</link>    <guid>https://www.elecfans.com/d/9024797.html</guid>    <pubDate>2026-12-09 16:00:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	上汽集团</p>
-<p style="text-indent:2em;">
-	- 上汽集团1-11月销量突破400万辆</p>
-<p style="text-indent:2em;">
-	整车</p>
-<p style="text-indent:2em;">
-	- 智己全球首款内生安全量产车发布</p>
-<p style="text-indent:2em;">
-	- 别克全新至境世家焕新上市</p>
-<p style="text-indent:2em;">
-	- 上汽通用五菱与宁德时代、时代电服达成全面换电战略合作</p>
-<p style="text-indent:2em;">
-	- 上汽红岩荣获“Carlink”互联突破跃升奖</p>
-<p style="text-indent:2em;">
-	海外业务</p>
-<p style="text-indent:2em;">
-	- 五菱宏光MINIEV泰国上市</p>
-<p style="text-indent:2em;">
-	- 上汽红岩百台重卡发运印尼</p>
-<p style="text-indent:2em;">
-	移动出行和服务</p>
-<p style="text-indent:2em;">
-	- 享道出行登陆内蒙古包头和广东江门</p>
-<p style="text-indent:2em;">
-	- 安吉物流“循环包装共享项目”荣膺“2026年金钥匙”最高奖</p>
-<p style="text-indent:2em;">
-	金融业务</p>
-<p style="text-indent:2em;">
-	- 上汽产业投资51家企业荣登2026VENTURE50榜单</p>
-<p style="text-indent:2em;">
-	- 尚颀资本荣获36氪“2026年度中国最具价值投后赋能机构TOP50”</p>
-<p style="text-indent:2em;">
-	- 恒旭资本荣获「2026年度中国科技产业投资榜」多项荣誉</p>
-<p style="text-indent:2em;">
-	科技创新</p>
-<p style="text-indent:2em;">
-	- 捷氢科技亮相bauma CHINA 2026</p>
-<p style="text-indent:2em;">
-	上汽集团1-11月销量突破400万辆</p>
-<p style="text-indent:2em;">
-	12月1日，上汽集团发布最新销量数据，11月上汽集团整车销售43.9万辆，继10月后再创年内新高，延续下半年以来逐月环比连涨的良好势头；1-11月，累计销售401.6万辆，量稳质升，结构向优。</p>
-<p style="text-indent:2em;">
-	智己全球首款内生安全量产车发布</p>
-<p style="text-indent:2em;">
-	12月5日，在第六届新一代<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>网内生安全学术大会上，“全球首款搭载内生安全的智能网联量产汽车”——智己LS9正式发布。</p>
-<p style="text-indent:2em;">
-	别克全新至境世家焕新上市</p>
-<p style="text-indent:2em;">
-	12月4日，别克全新至境世家焕新上市，新车共计推出3款车型，售价36.99万-46.99万元，新款车型采用Momenta R7世界模型、增加2.0T发动机组成的真龙插混动力系统。</p>
-<p style="text-indent:2em;">
-	上汽通用五菱与宁德时代、时代电服达成全面换电战略合作</p>
-<p style="text-indent:2em;">
-	12月1日，上汽通用五菱与宁德时代、时代电服正式签署全面换电战略合作协议，三方将携手打通换电车型开发、换电网络建设、用户服务保障全链条，共同推动<a href="https://m.elecfans.com/v/tag/293/" target="_blank"><u>新能源</u></a>汽车迈入百万辆级规模化换电新时代。</p>
-<p style="text-indent:2em;">
-	上汽红岩荣获“Carlink”互联突破跃升奖</p>
-<p style="text-indent:2em;">
-	近日，在ICCOA智慧车联开放联盟2026年度会员大会上，上汽红岩获得“Carlink”互联突破跃升奖，以“Carlink+HiCar”双生态落地，展现出行业领先的数智融合实力。这不仅是车机互联功能的丰富，更是上汽红岩在智电赛道上，以智能内核赋能高效创富的具体实践。</p>
-<p style="text-indent:2em;">
-	五菱宏光MINIEV泰国上市</p>
-<p style="text-indent:2em;">
-	近日，宏光MINIEV（第五代宏光MINIEV）亮相泰国曼谷车展并正式首发上市，本次宏光MINIEV上市，把电智化出行的选择权交到更多泰国普通家庭手中，让新能源触手可及。</p>
-<p style="text-indent:2em;">
-	上汽红岩百台重卡发运印尼</p>
-<p style="text-indent:2em;">
-	近日，百台上汽红岩自卸车整装完毕，从重庆两江新区生产基地启程发往印度尼西亚。此次出海发车是上汽红岩继泰国千台战略合作之后，在东南亚市场取得的又一实质性进展。</p>
-<p style="text-indent:2em;">
-	享道出行登陆内蒙古包头和广东江门</p>
-<p style="text-indent:2em;">
-	12月4日，享道出行双城同开，内蒙古包头、广东江门正式运营。</p>
-<p style="text-indent:2em;">
-	安吉物流“循环包装共享项目”荣膺“2026年金钥匙”最高奖</p>
-<p style="text-indent:2em;">
-	11月27日，安吉物流申报的“主机厂循环包装共享模式，破解汽车供应链‘包装孤岛’困局”项目案例，从389家企业提交的449项“可持续发展目标（<a href="https://www.hqchip.com/app/1522" target="_blank"><u>SD</u></a>G）”创新解决方案中脱颖而出，摘得“2026年金钥匙”最高层级奖项——“跃升型解决方案”（无废世界专题）。</p>
-<p style="text-indent:2em;">
-	上汽产业投资51家企业荣登2026VENTURE50榜单</p>
-<p style="text-indent:2em;">
-	12月3日，由清科控股、投资界发起的2026 VENTURE50正式发布。上汽产业投资51家企业荣登2026VENTURE50榜单，占上榜总数近五分之一。</p>
-<p style="text-indent:2em;">
-	尚颀资本荣获36氪“2026年度中国最具价值投后赋能机构TOP50”</p>
-<p style="text-indent:2em;">
-	近日，36氪发布2026年度价值IP名册，依托上汽集团产业生态链，持续赋能已投企业成长，尚颀资本荣获“2026年度中国最具价值投后赋能机构TOP50”。</p>
-<p style="text-indent:2em;">
-	恒旭资本荣获「2026年度中国科技产业投资榜」多项荣誉</p>
-<p style="text-indent:2em;">
-	12月1日，「2026甲子引力年终盛典」在北京举行。盛典现场，「甲子光年」正式发布「2026年度中国科技产业投资榜」与「甲子100·2026中国科技产业企业榜」。恒旭资本荣获「2026年度中国最佳科技私募股权投资机构TOP30」、「2026年度最佳科技投后赋能机构TOP20」。</p>
-<p style="text-indent:2em;">
-	捷氢科技亮相bauma CHINA 2026</p>
-<p style="text-indent:2em;">
-	11月23日-27日，bauma CHINA 2026（中国国际工程<a href="https://m.elecfans.com/v/tag/1472/" target="_blank"><u>机械</u></a>、建材机械、矿山机械、工程车辆及设备博览会）在上海举行。搭载捷氢科技130kW燃料电池系统的柳工氢能装载机856<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a> FCEV，在动态演示区完整还原了作业现场，首次亮相便收获全场瞩目。</p>]]></description></item>  </channel></rss>
+	看得见的是无死角的视野，看不见的是背后的用心。比亚迪半导体COB环视、周视、前视影像模组方案，以稳定可靠的影像感知能力，持续赋能智能汽车向高阶化、安全化发展。</p>]]></description></item>  </channel></rss>
