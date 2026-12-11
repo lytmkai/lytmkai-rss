@@ -1,4 +1,234 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[广汽集团弹匣电池技术如何始终保持高品质]]></title>    <link>https://www.elecfans.com/d/9028520.html</link>    <guid>https://www.elecfans.com/d/9028520.html</guid>    <pubDate>2026-12-10 16:41:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[踩过无数坑总结：钜泉HT502X单相计量SOC硬核使用指南]]></title>    <link>https://www.elecfans.com/d/9028490.html</link>    <guid>https://www.elecfans.com/d/9028490.html</guid>    <pubDate>2026-12-10 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9028490" value="https://file1.elecfans.com/web2/M00/E9/A8/wKgZomZUw22ABEKBAJQxqydmN7k130.pdf"/><h1>踩过无数坑总结：钜泉HT502X单相计量SOC硬核使用指南</h1>
+<p>最近做单相智能费控表选型，前前后后测了五六款计量SOC，最后敲定了钜泉的HT502X系列，把几百页手册啃完、调了两个多月板子，整理了核心参数和开发避坑点，给做表的同行们做个参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9028490" target="_blank">HT5023.pdf</a></p>
+<h2>一、芯片总览：为什么选它？</h2>
+<p>HT502X是钜泉出的针对单相电能表的高集成度SOC，内核用的是Cortex-M0，最高跑到39.32MHz，内置256K Flash、32K S<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>，核心的计量模块精度能做到有功误差&lt;0.1%，动态范围5000:1，完全满足0.2S级/0.5S级表要求，外设基本覆盖了智能表所有需求：LCD驱动、6路UART、7816接口、RTC自动温补、AES/ECC硬件加密，甚至连按键扫描、看门狗都是内置的，外围电路非常简单，BOM成本能压下来不少。</p>
+<p>目前我们测了三批样片，全温范围（-40℃~85℃）下计量误差、RTC走时精度、低功耗表现都达标，开发资料也比较全，原厂技术支持响应也快，对小团队很友好。</p>
+<h2>二、核心模块<a href="https://www.elecfans.com/v/tag/899/" target="_blank"><u>拆解</u></a>：重点参数和开发注意点</h2>
+<h3>1. EMU计量单元：核心中的核心</h3>
+<p>这部分是表计的命根子，HT502X做的确实够扎实：</p>
+<ul>
+<li>内置三路二阶Σ-Δ<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>，2路<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>通道+1路电压通道，两路电流支持防窃电自动切换，只要配置好阈值ICHK，芯片会自动选电流大的通道计量，不用软件干预，防窃电逻辑省了好多代码。</li>
+<li>有功电能误差&lt;0.1%，无功、视在精度也远高于国标要求，支持IEC62053系列标准。</li>
+<li>最实用的是断零线计量功能：可以把EMU配置成低功耗计量模式，<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>切到204.8KHz甚至32KHz，整体功耗不到650uA，断零线之后靠电池供<a href="https://m.hqchip.com/app/1709" target="_blank"><u>电能计量</u></a>好几个月，完全符合国网要求。</li>
+</ul>
+<p><strong>开发踩坑提醒</strong>：</p>
+<blockquote>
+<p>校表的时候相位补偿<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a><code>GPHS</code>一定要在0.5L<a href="https://m.hqchip.com/app/1717" target="_blank"><u>功率因数</u></a>点调，我一开始图省事在阻性点调，结果半载感性点误差直接飘出范围，返工了两天。
+快速脉冲计数寄存器<code><a href="https://m.hqchip.com/app/1717" target="_blank"><u>PFC</u></a>NT/QFCNT</code>掉电一定要存到非易失存储里，上电再写回去，不然掉电瞬间的脉冲会丢，校表的时候误差会差零点几个字。
+有功无功的累加模式可以配成正反向分别累加、绝对值累加、代数和累加，按需选就行，不用自己做符号判断。</p>
+</blockquote>
+<h3>2. 内核与存储：够用，细节要注意</h3>
+<ul>
+<li>Cortex-M0内核够用，一般表计的业务逻辑完全跑的开，最高39.32MHz需要开Flash等待周期，19.66MHz可以零等待跑。</li>
+<li>256K Flash分了11个扇区，支持分区解锁保护，1K独立的Information Block存了出厂的RTC温补系数、<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>C校准值，上电记得开自动加载，别自己改里面的值，我手贱改过一次，RTC温度漂移直接干到20ppm，找了好久问题。</li>
+<li>Flash擦写次数10万次，数据保持20年，存冻结数据、事件日志完全够用，注意全擦解锁密码是<code>0x7A68</code>，分扇区擦写每个扇区的解锁密码不一样，别搞混，之前同事写错密码把整个用户代码擦了，通宵重写了一次程序。</li>
+</ul>
+<h3>3. 低功耗：表计的核心指标</h3>
+<p>HT502X的低功耗表现确实不错，我们实测下来：</p>
+<ul>
+<li>Sleep模式最低2.9uA，唤醒相当于复位，适合长时间休眠的场景；</li>
+<li>Hold模式最低3.7uA，唤醒之后接着跑原来的代码，适合需要保存运行状态的场景。</li>
+</ul>
+<p><strong>开发踩坑提醒</strong>：</p>
+<blockquote>
+<p>进低功耗之前所有GPIO一定要配成固定电平，要么上拉要么下拉，别浮空！我第一次测的时候没配，Sleep功耗直接干到10uA，翻来覆去找了三天问题才发现是有个按键引脚浮空漏电流导致的。
+断零线计量的时候EMU时钟切32KHz就行，精度够，功耗比204.8KHz低一半以上。</p>
+</blockquote>
+<h3>4. 外设<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>：全到出乎意料</h3>
+<ul>
+<li>6路<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a>，其中UART3/UART4硬件支持7816协议，接ESAM加密卡不用<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>时序，自动重发功能打开之后，卡接触不好的时候通讯成功率能提30%以上。注意V1.27版本手册已经把UART最高波特率改成115200了，别信旧版本的1Mbps，配了会乱码。</li>
+<li>LCD驱动最多支持8COM 54SEG，<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>分压驱动，对比度16档可调，不用外加LCD<a href="https://m.hqchip.com/app/1787" target="_blank"><u>驱动芯片</u></a>。</li>
+<li>内置4*4按键扫描，支持Sleep/Hold模式下按键唤醒，省了外部按键扫描电路。</li>
+<li>SPI、<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>都有，接SPI Flash、存储芯片都很方便。</li>
+</ul>
+<h3>5. RTC模块：省了大麻烦</h3>
+<p>最省心的就是内置自动温补RTC，全温范围&lt;±5ppm，不用自己写温度采集、温补算法，省了好多代码空间。RTC计时寄存器只有POR和LBOR复位才会清，软复位、看门狗复位都不会丢，掉电靠电池供电走时完全没问题。
+还有个辅助RTC，主32.768K晶振停振的时候会自动切内部LRC时钟计时，虽然精度差一点，但总比停了好，应对晶振失效的异常场景很实用。</p>
+<blockquote>
+<p>注意RTC写操作一定要按手册流程来：先关写保护，写寄存器，再开写保护，不然写不进去，别问我怎么知道的。</p>
+</blockquote>
+<h3>6. 安全模块：加密表不用外挂芯片</h3>
+<p>内置AES/GHASH硬件加速、ECC256硬件加速，还有真随机数发生器，做费控加密表完全不用外挂加密芯片，AES256加密一次才几us，比软件实现快几十倍。
+最贴心的是ECC私钥可以存在Flash的<code>0x3FC00</code>地址，硬件直接调用，软件读不出来，安全性拉满，完全符合国网费控表的安全要求。</p>
+<h2>三、开发必踩坑总结，都是血的教训</h2>
+<ol>
+<li><strong>调试<a href="https://m.hqchip.com/app/1808" target="_blank"><u>端口</u></a>陷阱</strong>：PB13/PB15上电默认是SW调试口，要当GPIO用必须先关闭调试功能。量产的时候<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>ST引脚一定要上拉，TEST和JTAGWDTEN同时拉低会强制进调试模式，我们第一批试产的时候没上拉，有1%的板子上电跑不起来，查了一周才找到原因。</li>
+<li><strong>时钟配置注意</strong>：切PLL时钟之前一定要等<code>PLL_LOCK</code>标志位置1再切，不然程序会直接跑飞。内部HRC出厂已经校准过，全温范围±3%，不用自己再调。LRC是<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>的时钟源，不能关，关了看门狗就停了。</li>
+<li><strong>复位优先级要记清</strong>：POR&gt;LBOR&gt;外部复位&gt;BOR&gt;看门狗复位&gt;软复位&gt;调试复位&gt;唤醒复位，只有POR和LBOR不会清RTC寄存器，唤醒复位不会清<code>WAKEIF</code>标志，唤醒之后一定要手动清，不然会一直进唤醒中断。</li>
+<li><strong>计量中断处理</strong>：EMU的17个中断（过零、脉冲、窃电等）共用同一个中断向量，进中断之后一定要读<code>EMUIF</code>寄存器清所有标志，不然会一直卡死在中断里。</li>
+<li><strong>ADC输入限制</strong>：普通ADCIN引脚输入电压不要超过3V，超过会烧引脚；VBAT引脚最高支持5V输入，直接接电池没问题。</li>
+</ol>
+<h2>四、总结</h2>
+<p>HT502X这款SOC整体来说非常适合做单相智能电能表、费控表、防窃电表，集成度高、计量精度够、低功耗表现好，开发难度也不高，只要避开上面说的几个坑，基本上两个月就能出样机。
+对了，手册一定要看最新的V1.27版本，旧版本有不少描述错误，别踩坑。有开发问题的朋友可以在评论区交流，我踩过的坑都可以给大家解答~</p>]]></description></item><item>    <title><![CDATA[踩坑实测：钜泉HT6X1X单相电表MCU实用开发指南]]></title>    <link>https://www.elecfans.com/d/9028491.html</link>    <guid>https://www.elecfans.com/d/9028491.html</guid>    <pubDate>2026-12-10 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9028491" value="https://file1.elecfans.com/web2/M00/E4/21/wKgZomY-sGSAcV7zAETzPkvC2cE807.pdf"/><h1>踩坑实测：钜泉HT6X1X单相电表<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>实用开发指南</h1>
+<h2>最近手上接了个国网单相智能电表的项目，选了钜泉的HT6X1X系列专用MCU（我用的是LQFP80封装的HT6015，低成本项目选HT6019的LQFP48也完全够用）。折腾了快两个月，踩了不少<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>配置、低功耗调试的坑，把手册里最实用的点和实测经验整理出来，给同做电表、低功耗计量类项目的兄弟避个雷。</h2>
+<h2>一、先看核心特性，为什么选它？</h2>
+<p>这款是专门针对单相电表做的Cortex-M0内核MCU，集成度拉满，基本不用外扩多少外设：</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9028491" target="_blank">HT6015.pdf</a></p>
+<ul>
+<li>资源够⽤：128K Flash + 8K S<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a>，最高22M主频，程序执行0等待，跑个计量+显示+<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>逻辑完全够用</li>
+<li>低功耗够狠：实测Sleep模式最低2.7uA，Hold模式3.3uA，电池供电的表待机完全没压力</li>
+<li>外设全到离谱：自带硬件温度补偿RTC、最多8COM37SEG LCD驱动、2路7816<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>、6路<a href="https://www.elecfans.com/tags/uart/" target="_blank"><u>UART</u></a>、SPI/<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>、4路<a href="https://www.elecfans.com/tags/定时器/" target="_blank"><u>定时器</u></a>、温度/电压<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>，电表需要的功能几乎全集成了</li>
+<li>可靠性拉满：硬件<a href="https://www.elecfans.com/tags/看门狗/" target="_blank"><u>看门狗</u></a>正常模式关不掉，<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>停振自动切内部RC，还有多级电压检测复位，完全符合电网的可靠性要求
+<blockquote>
+<h2>【小提示】如果是做低成本预付费表，选HT6019的LQFP48封装就够，37个IO刚好，比HT6015便宜近2块钱，量大能省不少成本。</h2>
+<h2>二、核心外设开发避坑指南</h2>
+<p>我挑几个大家开发里最容易踩坑的模块说，寄存器详细定义手册里都有，这里只讲实战注意点：</p>
+<h3>1. Flash操作：别手贱开读保护</h3>
+<p>Flash擦写寿命10万次，数据保存20年，完全满足电表的参数存储需求，这里两个坑重点提：</p>
+</blockquote></li>
+<li><strong>读保护操作要谨慎</strong>：往00000FC1H地址写非0xFF的值就会开读保护，开了之后JTAG读不了代码，<a href="https://www.elecfans.com/tags/仿真器/" target="_blank"><u>仿真器</u></a>直接连不上。我上次调试的时候手贱开了，折腾了半天才全擦除解锁，调试阶段千万别碰这个位，量产再开。</li>
+<li><strong>写操作流程不能少</strong>：写Flash之前必须先给WPREG写0xA55A关全局写保护，再给FLASHLOCK写0x7A68解锁Flash，操作完记得重新开写保护，不然程序跑飞了可能把代码区擦了。
+<h3>2. 时钟配置：切PLL别着急</h3>
+<p>时钟单元的安全机制真的救过我一次，现场晶振虚焊停振，硬件自动切到内部32K RC还触发了NMI中断，没出现批量死机的情况，这里几个注意点：</p></li>
+<li>内部低频RC（Flrc）永远关不掉，是看门狗的默认时钟源，低功耗模式下如果不想让WDT复位，要手动把CLKCTRL0的WDT_EN位清0。</li>
+<li>切PLL时钟必须等稳定：系统时钟要切到22M PLL的话，先把CLKCTRL0的PLL_EN位置1，等至少1ms再改SYSCLK_SEL位，我一开始直接切，程序跑飞了3次才找到原因。</li>
+<li>时钟停振中断建议开：NMI中断里加个时钟异常的日志记录，现场出问题好定位。
+<h3>3. <a href="https://www.hqchip.com/app/1731" target="_blank"><u>电源管理</u></a>：低功耗的核心</h3>
+<p>PMU自带5路电压检测，掉电保护、电池电压检测都不用外搭电路：</p></li>
+<li>BOR阈值默认2.2V就够用，不用改，低于这个电压直接复位，避免程序跑飞。</li>
+<li>低功耗模式下VCC_DET和BOR_DET是分时开启的，检测周期建议设成67ms，既能及时检测掉电，又不会太耗电。</li>
+<li>LVDIN的阈值是固定1.21V，刚好用来接前级<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>的分压检测，掉电的时候能提前10ms以上存参数，不会丢数据。
+<h3>4. 低功耗模式：Sleep和Hold别搞混</h3>
+<p>两个低功耗模式的区别一定要搞清楚，别用错了：</p></li>
+<li>Sleep模式：唤醒等于复位，程序从0地址重新跑，功耗最低，适合长时间待机的场景。要做到手册标称的2.7uA，进Sleep前必须把所有外设时钟关了（CLKCTRL0/1全清0），所有IO要么上拉要么下拉，别浮空，我一开始没配置IO，功耗比手册高了2uA，找了3天原因。</li>
+<li>Hold模式：唤醒接着原来的代码跑，功耗比Sleep高一点，适合需要快速响应的场景。
+<h3>5. 常用外设小技巧</h3>
+<h4>UART/7816</h4></li>
+<li>波特率计算公式是<code>波特率 = Fsys/(2*(SREL+1))</code>，别算错了，我一开始把分母的2漏了，波特率一直不对。</li>
+<li><a href="https://www.elecfans.com/tags/红外/" target="_blank"><u>红外</u></a>调制必须开PLL！不然红外没有时钟源，我一开始没开PLL，红外发不出<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>，坑了我一下午，占空比默认设50%传输距离最远。
+<h4>LCD驱动</h4></li>
+<li>对比度用LC<a href="https://www.hqchip.com/app/1703" target="_blank"><u>DC</u></a>ON的<a href="https://m.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>SEL[3:0]调，一定要对应你选的液晶的bias参数，我用的1/3bias的屏，调VRSEL到0100刚好合适，太亮了功耗高，太暗了低温下显示不清。</li>
+<li>LCD引脚和GPIO复用，开LCD前一定要把对应的IO配置成外设功能，不然会出现部分段不亮的问题。
+<h4>RTC（这个是真的香）</h4></li>
+<li>自带硬件温度补偿，全温度范围精度不用软件管，每秒自动补偿，省了我写RTC补偿<a href="https://www.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>的时间，实测-40~85℃下误差小于5ppm，完全满足电网要求。</li>
+<li>读写RTC必须按流程来：写的时候一次性写完秒、分、时、日、月、年、周7个寄存器，再置UPDATE位；读的时候先读锁存寄存器，不然可能读到跳变的错误时间。</li>
+<li>
+<h2>RTC只有VRTC引脚上电才会复位，其他复位不会清时间，掉电的时候接个3V纽扣电池给VRTC，时间能存好几年。</h2>
+<h2>三、调试注意点</h2>
+</li>
+<li>JTAG引脚是PB12-PB15，和LCD的SEG12-15复用，调试的时候一定要把LCD关了，不然JTAG连不上。</li>
+<li>
+<h2>PA6引脚在<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>TE</u></a>ST=0的时候是JTAGWDTEN，调试的时候置0可以关看门狗，不然程序打个断点停几秒，WDT就溢出复位了，根本没法调试。</h2>
+<h2>最后唠两句</h2>
+<p>这款芯片总体来说用着还是挺顺手的，外设集成度高，可靠性够，低功耗表现也实标，做电表、智能水表、低功耗计量类项目都很合适。
+有没有也在用这款芯片的兄弟？评论区聊聊你们遇到的坑，大家一起避坑~</p>
+<blockquote>
+<p>本文所有测试基于HT6X1X V1.9版本手册，不同版本寄存器可能有细微差异，开发前记得下对应版本的手册。
+来源：电子攻城狮日常 2024-06-18 发布于上海</p>
+</blockquote>
+</li>
+</ul>]]></description></item><item>    <title><![CDATA[测温方案偷懒神器：MAX1619双路温度传感器踩坑指南+实用技巧]]></title>    <link>https://www.elecfans.com/d/9028493.html</link>    <guid>https://www.elecfans.com/d/9028493.html</guid>    <pubDate>2026-12-10 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9028493" value="https://file1.elecfans.com/web2/M00/6F/D7/poYBAGNH6TOAFupTAAS-8MV28oM135.pdf"/><h1>测温方案偷懒神器：MAX1619双路<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>踩坑指南+实用技巧</h1>
+<p>咱做硬件的都知道，中小型温控项目最烦的就是校准：用热敏<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>要做B值拟合，用工控级热电偶还要搞冷端补偿，量产测校准能占半条工位的时间。最近做工业网关的过温保护项目，翻到<a href="https://www.elecfans.com/tags/美信/" target="_blank"><u>美信</u></a>的这款MAX1619，用了俩礼拜直接把测温校准的工位砍了，踩了几个坑也摸出了不少实用技巧，今天给大家分享下。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9028493" target="_blank">MAX1619.pdf</a></p>
+<hr/>
+<h2>核心亮点：比传统测温方案省一半事</h2>
+<p>先给不熟悉的兄弟快速过下这芯片的核心能力，对比普通热敏电阻+<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>的方案，爽点太突出：</p>
+<ol>
+<li><strong>双路测温免校准</strong>：一路测自身封装温度，一路外接PN结测温，普通2N3904就能用，跨品牌都能做到远程±3℃/本地±2℃精度，完全不用出厂校准，量产太省事儿；也能直接读<a href="https://www.elecfans.com/v/tag/132/" target="_blank"><u>CPU</u></a>、<a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>FPGA</u></a>内置的测温PN结，不用额外加<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>。</li>
+<li><strong>自带风扇控制输出</strong>：这是比前代MAX1617A多的核心功能，OVERT引脚是开漏输出，不用CPU干预，默认超过100℃拉低、低于95℃释放，直接接风扇使能脚就能做 standalone 温控，当失效保护用完全放心。</li>
+<li><strong>低功耗适合便携场景</strong>：3~5.5V宽供电，待机典型3μA，自动转换模式最高才70μA，比很多<a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>内置<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>C的功耗还低，智能电池包、手持设备用也合适。</li>
+<li><strong>标准SMBus<a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a></strong>：支持4种标准SMBus协议，不用自己写复杂的时序，EC、MCU随便挂，最多9个地址可选，同一条总线挂多片也不会冲突。</li>
+</ol>
+<hr/>
+<h2>硬件设计踩坑指南：这些点没注意直接测不准</h2>
+<p>我一开始调的时候温度飘了10℃，翻了3遍 datasheet 才把坑踩平，给大家列重点：</p>
+<h3>1. 远程测温引线是重中之重</h3>
+<p>远程测不准90%都是布线的锅：</p>
+<ul>
+<li><a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>DXP</u></a>、DXN两根线必须平行走，两侧加接地保护线，<strong>绝对不要靠近PCIe/内存总线、CRT偏转线圈</strong>，我一开始把线走在<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>总线旁边，直接飘了20℃，改了布线就好；</li>
+<li>长度小于8英寸走普通<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>走线就行，超过8英寸用双绞线，超过1米上带屏蔽的<a href="https://m.hqchip.com/app/1537" target="_blank"><u>音频</u></a>线，屏蔽层单端接主控侧的GND，远端悬空；</li>
+<li>两根线之间并2200pF<a href="https://www.elecfans.com/tags/电容滤波/" target="_blank"><u>电容滤波</u></a>，最多不要超过3300pF，不然<a href="https://m.hqchip.com/app/1725" target="_blank"><u>电流源</u></a>上升沿不够会引入误差；</li>
+<li>路径上的串联电阻要控制在1Ω以内，1Ω就会带来0.5℃的误差，尽量走宽线少打过孔。</li>
+</ul>
+<h3>2. <a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>和引脚的小细节</h3>
+<ul>
+<li>VCC引脚的0.1μF去耦电容一定要靠近芯片放，对<a href="https://bbs.elecfans.com/group_40" target="_blank"><u>EMC</u></a>要求高的可以串个200Ω的限流电阻滤波；</li>
+<li>第2脚的GND不要悬空，必须接地，不然VCC到DXP的漏电流会引入温漂；</li>
+<li>ADD0、ADD1地址引脚如果浮接，不要挂超过50pF的<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>，不然上电采样地址会识别错，做多片挂载的要特别注意。</li>
+</ul>
+<hr/>
+<h2>软件调试实用技巧：少写一半代码</h2>
+<p>这芯片的固件逻辑做的很友好，很多功能不用自己造轮子：</p>
+<h3>1. <a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>调试快速验证</h3>
+<p>先读制造商ID和设备ID：制造商ID是0x4D（ASCII的'M'，美信的标），设备ID是0x04，只要能读对这两个值，说明SMBus通信就没问题，不用瞎摸时序。
+温度格式是7位+符号的二补码，每bit对应1℃，内置了+0.5℃的偏移做四舍五入，不用自己做浮点运算，直接读出来就是整数温度值。</p>
+<h3>2. 报警功能用对省大事</h3>
+<ul>
+<li><strong>ALERT中断</strong>：是锁存输出，触发之后必须读SMBus Alert Response地址才能清，适合接EC/MCU做温度阈值回调，比如温度高了降CPU主频、开制冷片；</li>
+<li><strong>OVERT输出</strong>：非锁存，默认100℃触发95℃释放，阈值可以自己改，我一般直接接风扇的PWM使能，就算MCU跑飞了也不会烧设备，做失效保护太香了；</li>
+<li>故障诊断不用自己做：<a href="https://m.hqchip.com/app/1554" target="_blank"><u>二极管</u></a>开路状态位OPEN会置1，短路到GND会读0℃，短路到VCC会读127℃，调试的时候一看读数就知道问题出在哪。</li>
+</ul>
+<h3>3. 低功耗优化技巧</h3>
+<p>电池供电的设备不用一直跑转换：</p>
+<ul>
+<li>把转换率调低，0.0625Hz转换率下平均<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>才30μA，足够大多数温控场景用；</li>
+<li>平时切待机模式，需要测温的时候发单触发命令，测完切回待机，平均功耗可以压到5μA以内，比用热敏电阻加外部ADC还低。</li>
+</ul>
+<hr/>
+<h2>实际应用分享：工业网关温控方案</h2>
+<p>我这次做的工业网关项目，就是用MAX1619做核心温控：</p>
+<ol>
+<li>远程PN结贴在主SOC的散热片上，OVERT直接接散热风扇的使能，超过85℃开风扇，低于80℃关，阈值改下<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>就行，完全不用CPU管；</li>
+<li>ALERT接MCU的外部中断，温度超过90℃的时候触发，MCU直接降主频、关非必要外设；</li>
+<li>本地测温用来测主板环境温度，配合远程的SOC温度做温差判断，还能检测散热风扇堵转。
+代码直接改datasheet里给的伪代码就行，前后调试加起来不到半天就搞定，比之前用热敏电阻+ADC的方案省了至少3天的校准和调试时间。</li>
+</ol>
+<hr/>
+<h2>总结</h2>
+<p>这芯片特别适合笔记本、服务器、<a href="https://www.elecfans.com/v/tag/204/" target="_blank"><u>工业控制</u></a>、智能电池包的温控场景，不用校准、外围简单、可靠性高，旧方案用MAX1617A的可以直接升级，多了个OVERT输出引脚兼容，几乎不用改板。
+有没有兄弟也用过这款芯片？欢迎在评论区聊下你踩过的坑~</p>]]></description></item><item>    <title><![CDATA[实战分享：Maxim多通道温度传感器MAX1668/1805/1989，省掉NTC校准的烦恼]]></title>    <link>https://www.elecfans.com/d/9028494.html</link>    <guid>https://www.elecfans.com/d/9028494.html</guid>    <pubDate>2026-12-10 16:40:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9028494" value="https://file1.elecfans.com/web2/M00/6F/D7/poYBAGNH6TuAH5VKAAfE3YAxWCU480.pdf"/><h1>实战分享：<a href="https://bbs.elecfans.com/group_264" target="_blank"><u>Maxim</u></a>多通道<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>MAX1668/1805/1989，省掉NTC校准的烦恼</h1>
+<p>最近在做<a href="https://www.elecfans.com/v/tag/204/" target="_blank"><u>工业控制</u></a>器的多点温控方案，翻到Maxim这颗发布快20年的经典料，实测下来稳定性意外能打，完全不用额外校准，省了我好多量产的功夫，整理下关键信息和踩过的坑，给有需要的同行参考。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9028494" target="_blank">MAX1668.pdf</a></p>
+<hr/>
+<h2>一、为啥选这颗？核心优势先捋清楚</h2>
+<p>做多点温度采集最烦的就是NTC的批量校准、布线麻烦，这颗芯片刚好把这些痛点都解决了：</p>
+<ol>
+<li><strong>多通道配置灵活</strong>：三个型号按需选就行，不用为了多余的通道花钱：
+<ul>
+<li>MAX1668/MAX1989：4路远程温度采集 + 1路本地芯片自身温度采集</li>
+<li>MAX1805：2路远程温度采集 + 1路本地温度采集</li>
+</ul></li>
+<li><strong>零校准成本</strong>：远程测温用普通的<a href="https://m.hqchip.com/app/1554" target="_blank"><u>二极管</u></a>接法NPN三极管就行，比如最常见的2N3904，不同厂商的料都能做到±3℃精度，完全不用额外校准，比用NTC省了好多量产工时。</li>
+<li><strong><a href="https://www.hqchip.com/app/1787" target="_blank"><u>接口</u></a>友好</strong>：标准SMBus 2线接口，支持报警阈值配置，不用额外的<a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>资源，<a href="https://m.hqchip.com/app/1379" target="_blank"><u>单片机</u></a>直接读数据就行。</li>
+<li><strong>宽温低功耗</strong>：工业级-55℃~+125℃工作范围，待机电流典型值3μA，工作最大700μA，低功耗场景也能用，自热误差不到0.4℃几乎可以忽略。</li>
+</ol>
+<p>我自己的项目是测主控、<a href="https://www.hqchip.com/app/1705" target="_blank"><u>电源模块</u></a>、外壳3点温度，选的2通道的MAX1805，批量拿货才几块钱，性价比拉满。</p>
+<hr/>
+<h2>二、硬件设计必看的坑，我真金白银踩过的</h2>
+<p>这颗芯片参数看起来简单，但是布线不对很容易出现读数漂移的问题，几个关键点一定要注意：</p>
+<h3>1. 远程测温二极管选型</h3>
+<p>不要随便用三极管：</p>
+<ul>
+<li>必须是小<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>管，不要用大功率管，我之前图方便用了S8050，误差直接飘到5℃，完全不准</li>
+<li>推荐直接用datasheet列的2N3904系列，CMPT3904、MMBT3904这些都可以，基极短接集电极就行</li>
+<li>注意串联<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>带来的误差：每1Ω的串联电阻会带来约0.5℃的误差，走线不要太细，尽量减少串阻。</li>
+</ul>
+<h3>2. <a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>/布线避坑</h3>
+<p>这是最容易出问题的地方，我之前踩过的雷：</p>
+<ul>
+<li><a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>DXP</u></a>、DXN两根走线必须平行走，两边加接地保护线，绝对不要挨着高速总线、<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>线、功率走线，我之前把布线挨着<a href="https://www.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>总线，读数直接飘了30℃，找了半天才定位到问题</li>
+<li>走线长度尽量短，超过20cm建议用双绞线，超过1米的话用带屏蔽的<a href="https://m.hqchip.com/app/1537" target="_blank"><u>音频</u></a>线，屏蔽层单端接主板GND，远端悬空就行</li>
+<li>DXP和DXN之间要并一颗2200pF的<a href="https://www.elecfans.com/tags/电容滤波/" target="_blank"><u>电容滤波</u></a>，最大不要超过3300pF，不然会影响内部<a href="https://m.hqchip.com/app/1725" target="_blank"><u>电流源</u></a>的上升沿，带来额外误差</li>
+<li>不用的远程通道一定要把对应的DXP和DXN短接，不要悬空，不然会出现读数乱跳、误报故障的问题</li>
+<li>VCC的0.1μF旁路<a href="https://www.elecfans.com/tags/电容/" target="_blank"><u>电容</u></a>尽量靠近芯片管脚，对<a href="https://bbs.elecfans.com/group_40" target="_blank"><u>EMC</u></a>要求高的可以串个200Ω电阻再进VCC，滤波效果更好。</li>
+</ul>
+<hr/>
+<h2>三、软件调试的几个小技巧</h2>
+<h3>1. SMBus<a href="https://m.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>注意点</h3>
+<ul>
+<li>最高支持100kHz波特率，标准的<a href="https://www.elecfans.com/tags/i2c/" target="_blank"><u>I2C</u></a>主机就能驱动，不用额外的SMBus<a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>，用GPIO<a href="https://www.elecfans.com/analog/" target="_blank"><u>模拟</u></a>也能跑</li>
+<li>地址可以通过<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>AD</u></a>D0、ADD1引脚设置9种不同的地址，同一条总线最多挂9颗，适合需要测非常多点的场景</li>
+<li>温度数据是7位+符号的补码格式，1℃分辨率，直接转成整数就行，不用额外换算，非常方便。</li>
+</ul>
+<h3>2. 报警功能用法</h3>
+<p>每个通道都可以独立设置高低温阈值，ALERT引脚是开漏输出，多颗芯片可以共用一根中断线，触发之后读SMBus的alert响应地址就能知道是哪颗芯片哪个通道报警，不用轮询，省资源。</p>
+<blockquote>
+<p>调试小技巧：如果读出来某个远程通道温度是0℃，大概率是DXP和DXN短路了；如果读出来是127℃，大概率是远程二极管开路了，直接查硬件就行，不用在软件上浪费时间。</p>
+</blockquote>
+<h3>3. 低功耗配置</h3>
+<p>STBY引脚拉低或者写配置<a href="https://www.elecfans.com/tags/寄存器/" target="_blank"><u>寄存器</u></a>的RUN/STOP位都可以进入待机模式，<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>降到3μA，所有配置和阈值数据都不会丢，适合电池供电的场景。</p>
+<hr/>
+<h2>最后总结</h2>
+<p>这颗虽然是老料，但是供应链非常稳定，价格也低，实测下来连续跑了3个月没有出现过读数漂移的问题，对于需要做多点温度采集的项目，比如服务器、工控机、通信设备，完全可以替代NTC方案，省掉校准的麻烦。</p>
+<p>你们做温控项目都用过什么好用的<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>？有没有遇到过什么奇葩的漂移问题？评论区聊聊~</p>]]></description></item><item>    <title><![CDATA[广汽集团弹匣电池技术如何始终保持高品质]]></title>    <link>https://www.elecfans.com/d/9028520.html</link>    <guid>https://www.elecfans.com/d/9028520.html</guid>    <pubDate>2026-12-10 16:41:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
 	截至2026年11月，广汽应用弹匣电池技术标准的整车已累计搭载超170万辆、安全行驶里程超1700亿公里。把一套动力电池的品质做到极致已属不易，难的是数十万、上百万套都能稳定拥有这份安全与品质。</p>
 <p style="text-indent:2em;">
 	这份底气，来自广汽十余年的技术积淀。早在2011年，广汽就率先启动电池系统及<a href="https://m.hqchip.com/app/1712" target="_blank"><u>电池管理</u></a>系统的自主研发；2017年，自研进一步深入电芯环节；2022年，广汽投资成立因湃电池，实现动力电池全栈自研自产。十余年积累，最终在因湃电池工厂沉淀为可规模量产的制造能力。</p>
@@ -2547,67 +2777,4 @@ float <a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>m
 <p style="text-indent:2em;">
 	论坛期间，众多民航主管部门领导、行业专家、机场客户莅临罗德与施瓦茨展位，围绕毫米波安检技术指标、标准适配、产品迭代、无感安检应用场景等内容开展深入交流。后续，罗德与施瓦茨将继续深耕中国民航航空安保赛道，紧跟国内民航标准化建设节奏，坚持技术创新、本地化服务与稳定供应链保障，积极参与航空安保新技术标准共建，以先进的毫米波安检技术与解决方案，助力中国民航筑牢安全底线、提升安检运行效能，为全球民航安保协同发展贡献力量。</p>
 <p style="text-indent:2em;">
-	罗德与施瓦茨业务涵盖<a href="https://www.elecfans.com/soft/data/50-103/" target="_blank"><u>测试测量</u></a>、技术系统、网络与网络安全，致力于打造一个更加安全、互联的世界。 成立90 年来，罗德与施瓦茨作为全球科技集团，通过发展尖端技术，不断突破技术界限。公司领先的产品和解决方案赋能众多行业客户，助其获得数字技术领导力。罗德与施瓦茨总部位于德国慕尼黑，作为一家私有企业，公司在全球范围内独立、长期、可持续地开展业务。</p>]]></description></item><item>    <title><![CDATA[NI CompactRIO 助力宾凯腾，打造储能电池柜多参数同步监测与安全预警系统]]></title>    <link>https://www.elecfans.com/d/9028660.html</link>    <guid>https://www.elecfans.com/d/9028660.html</guid>    <pubDate>2026-12-10 17:20:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>“借助 NI CompactRIO 平台，我们将实时<a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>、可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a> <a href="https://www.elecfans.com/soft/data/30-91/" target="_blank"><u>FPGA</u></a> 和模块化 I/O 集成在一起，基于统一的时间基准，我们能够同步观测多项参数，并支持设备在现场独立运行及多台设备的集中远程管理，从而以同一套架构满足试验研究与现场在线监测的需求。”</p><p>——宾凯腾科技 邱小龙</p><p>在储能电池柜的安全监测中，温度一直是备受关注的指标。但如果<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>显示一切正常，就能说明电池柜内部没有安全隐患吗？</p><p>答案是：未必。</p><p>电池在充放电和长期运行中，还可能出现膨胀、压力变化等现象。温度反映热状态，<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>提供<a href="https://m.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>运行信息，而应变——物体的相对形变——则为观察电池相关结构的变化提供了另一个视角。</p><p>如何把这些<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>结合起来，更全面地了解电池柜的运行状态？NI 合作伙伴深圳宾凯腾科技有限公司基于 NI CompactRIO 平台，开发了储能电池在线监测与安全预警系统。</p><h1><strong>多测几个信号，就能实现安全预警吗？</strong></h1><p>增加<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>只是第一步。不同信号需要协调采集，数据需要及时处理，监测设备还要在现场持续运行。这正是 CompactRIO 集成模块化 I/O、可编程 FPGA 与实时处理器的价值所在。</p><h1><strong>NI 携手深圳宾凯腾，让多维度安全监测成为现实</strong></h1><p>这套方案采用 NI cRIO-9068 <a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>及 NI I/O 模块，将电性能与物理状态信息接入同一平台，为储能电池的多参数观察、现场处理和异常报警提供支持。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabomAOy5RAAbFAjAJofw175.png" alt="图片1.png"/></p><p>图 1：监测设备外观</p><p><strong>模块化 I/O：把不同类型的信号接进来</strong></p><p>电流、温度、压力和应变等信号，需要不同的测量<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>。通过搭配相应的 I/O 模块、外部传感器及信号调理接口，系统可接入电压、电流、温度、膨胀压力、应变及气体等信号；<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>也可按不同电池柜的配置需求调整接入方式。</p><p><strong>可编程 FPGA：把电性能与形变放到同一时间轴上</strong></p><p>要分析电流变化与电池膨胀之间的关联，除了采集数值，还需要了解变化发生的时间。FPGA 组织采集时序，为多参数同步观察提供硬件基础，帮助工程师对照电性能变化与受力、形变数据。不同模块及调理链路的时延差异，需结合实际配置验证。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabpOAZY7-AASDfrtJJCw145.png" alt="图片2.png"/></p><p>图 2：内部硬件及 CompactRIO 集成结构</p><p><strong>实时处理器与 FPGA：让监测在现场独立运行</strong></p><p>储能在线监测需要设备持续采集、处理数据并响应异常。系统依托实时处理器与 FPGA，在设备端执行采集、分析、记录及报警任务，支持单机部署。多台设备还可联网，将数据汇总至上位管理平台，集中查看各电池柜的状态、历史记录和报警信息。</p><p>在数据分析层面，系统将 SOC、SOH、<a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>IR 等电性能评估，与膨胀压力、形变、气体变化等结构和状态信息结合起来，用于电池状态的多维度分析。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabqKARNGfABAMbqToJoE272.png" alt="图片3.png"/></p><p>图 3：多设备集群监控架构</p><p><img src="https://file1.elecfans.com/web3/M00/80/81/wKgzfWsabqyABOAKABUxSk3ngRU244.png" alt="图片4.png"/></p><p>图 4：软件界面示意，包括设备管理与数据曲线</p><h1><strong>从“监测温度”到“理解风险”</strong></h1><p>回到最初的问题：为什么还要监测“变形”？因为电性能与物理状态数据相互补充，能为电池状态分析提供更全面的依据。CompactRIO 将多信号接入、采集时序组织与设备端处理结合起来，让这类监测能够部署到储能现场。</p><p>同一套开发基础也可用于电池膨胀特性研究，再按现场工况配置传感器、采样策略及报警条件。具体预警阈值和分析模型仍需通过实际工况验证。</p><p>如您对NI CompactRIO 产品感兴趣，立即联系NI专家咨询。</p></div>]]></description></item><item>    <title><![CDATA[佑驾创新斩获2026高工金球奖年度无人驾驶商业先锋奖]]></title>    <link>https://www.elecfans.com/d/9028676.html</link>    <guid>https://www.elecfans.com/d/9028676.html</guid>    <pubDate>2026-12-10 17:20:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	2026年12月9日，第十届高工智能汽车金球奖评选颁奖典礼圆满落幕。佑驾创新(2431.HK)凭借 “真无图” 无人物流车小竹T5 Pro的差异化产品创新与规模化落地成果，斩获高工金球奖“年度<a href="https://m.elecfans.com/v/tag/472/" target="_blank"><u>无人驾驶</u></a>商业先锋奖”。这不仅是行业对佑驾创新依托真无图技术定义赛道新标准的认可，也是对小竹T5 Pro产业引领价值与商业落地速度的高度肯定。</p>
-<p style="text-indent:2em;">
-	近期，在深圳启幕的第十一届智通财经资本市场年会暨上市公司颁奖盛典上，佑驾创新获评 “最具价值<a href="https://m.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>公司”，收获产业端与资本市场的双重认可。</p>
-<p style="text-indent:2em;">
-	以“真无图”技术落地引领产业</p>
-<p style="text-indent:2em;">
-	高工金球奖由国内智能汽车产业核心智库高工智能汽车发起，历经十届沉淀，是行业公信力、影响力兼具的重磅荣誉，也是观察智能汽车产业变革的年度风向标。</p>
-<p style="text-indent:2em;">
-	本次佑驾创新获评的“年度无人驾驶商业先锋奖”面向Robovan、Robotaxi等无人车细分赛道设立，立足无人驾驶技术迈向全场景商业破局的趋势，旨在表彰以差异化产品或商业模式创新，领跑无人车规模化商业落地的标杆企业。</p>
-<p style="text-indent:2em;">
-	在无人物流细分赛道，传统Robovan<a href="https://m.elecfans.com/v/tag/222/" target="_blank"><u>产品方案</u></a>高度依赖高精地图，存在成本高、部署慢、运营难等行业痛点。</p>
-<p style="text-indent:2em;">
-	基于此行业背景，佑驾创新2026年4月推出国内首款“真无图”L4级无人物流车小竹T5 Pro，依托实时感知能力和环境自适应能力从容应对各类复杂工况，以小时级部署效率大幅降低无人车落地的技术门槛与运营成本。同时，依托颠覆性无图技术，小竹T5 Pro可支持RaaS运力模式，满足灵活、高频的即时配送需求，持续拓宽无人车的场景落地边界。</p>
-<p style="text-indent:2em;">
-	小竹T5 Pro的“真无图”技术优势已持续转化为商业价值。目前，小竹T5 Pro在河南济源、湖南长沙、江西赣州等地完成批量交付，深入当地快递转运、冷链生鲜、汽配物流，以及农产品上行等多元场景的常态化运营，解决城市及乡村地区特殊时间段招工难、运力少的运输痛点，持续帮助用户降本增效。</p>
-<p style="text-indent:2em;">
-	解决产业真实痛点，并为行业输出跨场景、跨城市的商业化样本，正是佑驾创新本次斩获高工金球奖“年度无人驾驶商业先锋奖”的核心原因。</p>
-<p style="text-indent:2em;">
-	获资本市场认可，长期潜力可期</p>
-<p style="text-indent:2em;">
-	此外，佑驾创新近期获评智通财经“最具价值人工智能公司奖”。本届智通财经资本市场年会以“破局、重估、牛启新程”为主题。在市场静待盈利底确认、资产迎来重估的周期里，扎实的基本面与深厚的产业壁垒，正是企业穿越市场波动的核心底气。</p>
-<p style="text-indent:2em;">
-	智通财经对佑驾创新的认可，也承载着资本市场对其长期成长潜力的前瞻性期待。</p>
-<p style="text-indent:2em;">
-	放眼全球汽车产业，智能驾驶、智能座舱已成为提升整车竞争力关键抓手，亦是各大车企重点布局的战略方向。佑驾创新深耕乘用车前装量产领域十余年，依托成熟的技术实力、完善的供应链体系以及高效的项目协同能力，为全球合作伙伴持续交付稳定可靠的智能化解决方案。</p>
-<p style="text-indent:2em;">
-	截至目前，佑驾创新已服务全球超40家主机厂，客户矩阵覆盖主流自主品牌、头部新势力、合资及豪华品牌，沉淀了丰富的量产落地经验与良好的产业口碑。同时公司正在积极推进全球化布局，依托领先的合规技术能力，助力合作伙伴高效满足海外市场法规准入要求。</p>
-<p style="text-indent:2em;">
-	未来，佑驾创新将持续深耕乘用车前装量产领域、无人车技术与运营服务，不断丰富产品矩阵，打磨商业闭环体系，携手更多产业链伙伴赋能智能汽车与无人物流产业高质量发展。</p>]]></description></item><item>    <title><![CDATA[AI驱动新加坡电子业结构性增长，亚洲电子展打造电子产业高效对接平台]]></title>    <link>https://www.elecfans.com/d/9028663.html</link>    <guid>https://www.elecfans.com/d/9028663.html</guid>    <pubDate>2026-12-10 17:22:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>受全球<a href="https://m.elecfans.com/v/tag/150/" target="_blank"><u>人工智能</u></a>基础设施建设的持续拉动，新加坡电子产业正迎来一轮结构性增长。尽管产能限制导致增速有所波动，但<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>相关需求依然强劲，为电子领域企业提供了难得的市场窗口。定于<strong>2027年3月3日至5日</strong>在<strong>新加坡金沙会议展览<a href="https://www.hqchip.com/tags" target="_blank"><u>中心</u></a></strong>举办的 <strong>亚洲电子展（AEE）</strong> ，将依托这一产业红利，以三展联动之势，为全球硬件采购商与创新团队搭建精准对接平台。</p><p><img src="https://file1.elecfans.com/web3/M00/80/81/wKgzfWsabxuAeadFAAaHpQBGNb4943.png" alt="图片2.png"/></p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabx-ANfuTAAcOLVEGyls843.png" alt="图片3.png"/></p><p><strong>新加坡电子业：AI需求驱动下的增长与韧性</strong></p><p>新加坡电子产业的增长动能具有坚实的数据支撑。2026年4月， <strong>电子业产值同比大幅增长44%</strong> ，其中<strong>资讯<a href="https://www.elecfans.com/v/tag/1301/" target="_blank"><u>通信</u></a>与</strong><strong><a href="https://www.elecfans.com/soft/data/39-96/" target="_blank"><u>消费电子</u></a>业</strong><strong>、</strong><strong><a href="https://m.hqchip.com/gongsi.html" target="_blank"><u>半导体</u></a>业<strong><strong>增幅</strong></strong>分别达</strong><strong>129.6%</strong><strong>和42.6%</strong> 。这一强劲表现并非单月波动。新加坡占全球半导体设备产量约20%，精密工程业的持续扩张，进一步巩固了其在全球电子供应链中的关键节点地位。</p><p>2026年第三季度，电子业增速因产能限制从高位回落，但前瞻性指标并未转弱。电子业采购经理指数的新出口订单指数持续上升，成品库存指数同步下降，表明企业正在以消耗库存德方式应对依然强劲的需求。大华银行及渣打银行经济师均指出，产值回落反映的是本地企业的产能瓶颈，而非AI资本开支周期的转向；随着新增产能投产，电子业产值增长有望获得支撑。马来亚银行在分析中亦强调，全球AI基础设施建设具备多年期属性，对芯片、存储及网络设备的需求具有持续性，AI硬件周期骤然逆转的可能性不大。</p><p>对电子企业而言，这一产业背景传递的<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>很明确：新加坡及亚洲市场对<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a><a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>、<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>、<a href="https://m.hqchip.com/app/1515" target="_blank"><u>连接器</u></a>等核心硬件的采购需求真实且紧迫，能否拿到有效的B2B对接渠道，将决定企业能否抓住这轮窗口期。&gt;&gt;&gt;即刻注册参观</p><p><strong>亚洲电子展（AEE）</strong><strong>：三展联动下的精准对接价值</strong></p><p>作为APE 2027三大主题展之一，亚洲电子展的定位清晰而聚焦：服务电子全生态的专业展示与推广。展会全面覆盖 <strong>芯片、存储</strong><strong>、嵌入式、</strong><strong><a href="https://www.hqchip.com/gongsi.html" target="_blank"><u>电子元器件</u></a>、<a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>&amp;PCBA、<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>及</strong><strong>功率半导体、</strong><strong>检测与<a href="https://www.elecfans.com/soft/data/50-103/" target="_blank"><u>测试测量</u></a>、线束/连接器/开关、<a href="https://www.elecfans.com/v/tag/7888/" target="_blank"><u>MEMS</u></a>与传感器、应用及解决方案、<a href="https://www.elecfans.com/v/tag/527/" target="_blank"><u>操作系统</u></a>及软件、电子材料</strong>等核心产品与技术，旨在将企业的技术优势直接呈现给全球优质硬件采购商、创新团队与行业精英。</p><p>区别于综合性电子展会的泛化触达，AEE的竞争力在于“三展联动”带来的客群叠加效应。同期举办的 <strong>亚洲<a href="https://bbs.elecfans.com/group_350" target="_blank"><u>光电</u></a>展（APE）</strong> 与 <strong>亚洲半导体展（ASE）</strong> ，将汇聚<strong>光电、半导体</strong>及<strong>电子</strong>领域的核心力量，参展商与观众能够在同一场域内，同时触及上游半导体供应链、中游<a href="https://www.elecfans.com/v/tag/2447/" target="_blank"><u>嵌入式系统</u></a>集成商以及下游硬件采购决策者。对于嵌入式企业而言，这种跨领域的交汇恰恰对应着当前技术融合的趋势——边缘AI部署需要低功耗处理器与先进传感器的协同，<a href="https://www.elecfans.com/v/tag/633/" target="_blank"><u>工业自动化</u></a>方案离不开可靠的连接器与实时控制单元。三展联动所创造的传播力与客群密度，是单一展会难以复制的。&gt;&gt;&gt;预定展位</p><p>全球嵌入式系统市场仍在稳步扩张，亚太地区凭借<a href="https://www.elecfans.com/v/tag/8112/" target="_blank"><u>半导体制造</u></a>与消费电子的产业纵深占据主导地位。新加坡作为区域贸易枢纽与研发中心，电子产业的AI驱动型增长为嵌入式硬件供应商提供了明确的增量空间。产能瓶颈终会缓解，但供应链关系和采购决策需要提前布局——等到需求完全释放再行动，往往已经晚了。</p><p>AEE的举办时间恰好处在企业制定年度采购计划、评估新供应商的关键窗口。对有意拓展新加坡及亚洲市场的企业，这是把技术实力转化成商业合作的高效路径；对硬件采购商与创新团队来说，则是一次集中评估前沿方案、对接优质供应商的机会。</p><p>AI浪潮不会等人，采购窗口也不会一直敞开。2027年3月3日至5日，新加坡金沙会议展览中心，亚洲电子展观众预登记与参展报名通道现已开放。在<strong>2026年<strong><strong>12月15日前</strong></strong>完成观众参观</strong><strong>登记</strong><strong>，还可参与新加坡3天2晚<strong><strong>豪华</strong></strong>酒店住宿抽奖</strong> ——省下的不只是差旅成本，更重要的是，早一步登记，就早一步锁定优质供应商资源与年度采购方案的主动权。</p></div>]]></description></item><item>    <title><![CDATA[普华基础软件与艾飞智控达成战略合作]]></title>    <link>https://www.elecfans.com/d/9028678.html</link>    <guid>https://www.elecfans.com/d/9028678.html</guid>    <pubDate>2026-12-10 17:25:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	12月8日，第十六届中国国际航空航天博览会中国电科展台现场，普华基础软件与艾飞智控战略合作签约仪式顺利举行。在普华基础软件总经理刘宏倩、艾飞智控董事长杨军共同见证下，普华基础软件总经理助理李波、艾飞智控副总经理王绍东代表双方签署战略合作协议。根据协议，双方将充分发挥各自技术优势，打通适航基础软件与自主飞控技术链路，为低空装备核心航电的自主可控和适航取证提供更多可靠“中国方案”。   </p>
-<p style="text-indent:2em;">
-	低空经济加速腾飞，安全是行稳致远的根基。当前，我国低空经济正从“起飞”迈向规模化商用，<a href="https://www.elecfans.com/v/tag/12732/" target="_blank"><u>无人机</u></a>、eVTOL等低空装备加速放量。飞行安全高度依赖核心航电与飞控系统的稳定可靠。本次合作，推动实现国产基础软件与自主飞控系统在航展平台上的首次深度融合。</p>
-<p style="text-indent:2em;">
-	普华基础软件是中国电科发展基础软件的重要平台，深耕<a href="https://www.elecfans.com/v/tag/527/" target="_blank"><u>操作系统</u></a>领域18年，以扎实的技术积累构建安全可信的软件底座。公司同时具备“<a href="https://www.elecfans.com/tags/RTOS/" target="_blank"><u>RTOS</u></a> 653 单机”与“Type-1 虚拟化平台”两款自主适航基础软件产品，并具备完整的SOI#1-SOI#4适航全流程实战经验。</p>
-<p style="text-indent:2em;">
-	艾飞智控具备从飞行<a href="https://www.elecfans.com/v/tag/8966/" target="_blank"><u>控制系统</u></a>设计、飞行动力学建模、控制律设计、机载应用软件到底层<a href="https://www.elecfans.com/v/tag/3653/" target="_blank"><u>嵌入式软件</u></a>及计算机硬件的全栈自主研发能力。以飞行控制系统需求为牵引，开展跨层级、软硬件一体化协同设计与优化，实现从系统架构到计算平台的深度协同，为高安全性、高可靠性、高实时性及适航符合性设计提供坚实的技术基础。</p>
-<p style="text-indent:2em;">
-	普华基础软件总经理助理李波表示，低空经济的发展，离不开安全可靠的底层支撑。艾飞智控在自主飞控与工程实践上有深厚积累，双方携手，正是要把“适航操作系统”与“自主飞控”两条关键链路真正打通，让国产低空装备从核心架构开始就站在自主、安全、可取证的基座之上。普华基础软件将以适航基础软件能力为根基，与艾飞智控深化协同，推进航电与飞控融合创新，合力打造更多国产低空装备方案。</p>
-<p style="text-indent:2em;">
-	艾飞智控副总经理王绍东表示，适航取证是低空装备走向规模化商用的关键门槛，飞控系统的安全水平直接关系低空飞行的安全底线。普华基础软件在适航基础软件上的自主能力，与艾飞智控在飞控软硬件上的工程积累高度互补。双方携手，将加速形成“国产适航操作系统+自主飞控”的一体化能力，让安全可信的国产方案真正装入低空装备。艾飞智控将以飞控系统全栈能力为支撑，与普华基础软件紧密协同，共同推动国产低空装备迈向更高安全等级、更广应用场景。</p>
-<p style="text-indent:2em;">
-	面向低空经济广阔新赛道，双方将持续打磨国产航电软硬件一体化能力，协同攻克低空装备适航、安全可信等关键技术，共绘低空经济安全、高质量发展新蓝图。</p>]]></description></item><item>    <title><![CDATA[亿纬锂能陈翔受邀出席2026高工储能年会开幕式]]></title>    <link>https://www.elecfans.com/d/9028378.html</link>    <guid>https://www.elecfans.com/d/9028378.html</guid>    <pubDate>2026-12-10 16:11:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	近日，2026高工储能年会暨高工金球奖颁奖典礼在深圳举行。亿纬锂能高级副总裁陈翔受邀出席开幕式，发表《交付为锚，深耕场景价值》主题演讲，回顾亿纬储能十年发展历程，并分享对储能新十年的判断与实践路径。</p>
-<p style="text-indent:2em;">
-	陈翔表示，全球储能电池出货量已进入TWh阶段，行业增长空间持续打开；可靠交付是储能价值兑现的基础，全球储能市场正从通用场景向多元化、定制化场景演进，深耕场景价值将成为产业增长主线。</p>
-<p style="text-indent:2em;">
-	以多技术协同支撑场景创新</p>
-<p style="text-indent:2em;">
-	场景化竞争要求企业具备多技术协同能力：除电化学外，还需理解<a href="https://bbs.elecfans.com/group_934" target="_blank"><u>电力电子</u></a>、信息技术和<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>AI</u></a>，并从客户视角评估全生命周期价值。亿纬锂能以氢、锂、钠电化学技术为核心，构建起覆盖电芯、PCS、<a href="https://www.hqchip.com/app/1703" target="_blank"><u>DC</u></a>DC、EMS及AI应用的完整技术体系，支撑多场景业务布局。</p>
-<p style="text-indent:2em;">
-	在AIDC领域，公司围绕绿区、灰区、白区供电需求，构建覆盖长时储能、负载平衡、分钟级应急备电及毫秒级负载调节的产品矩阵，包括6.9MWh储能系统、5MWh 1P储能系统、磐盾备电柜、BBU及混合<a href="https://www.hqchip.com/app/388" target="_blank"><u>超级电容器</u></a>等创新方案。叠片技术也由长时储能向高倍率场景延展，支撑AIDC大功率潮汐负载平衡。</p>
-<p style="text-indent:2em;">
-	自2022年发布Mr.Big系列储能大电芯以来，亿纬锂能已贯通从概念、研发、产能建设到量产交付、实证验证的全流程。目前，大电芯累计下线交付近400万颗，新工厂将于明年投产。</p>
-<p style="text-indent:2em;">
-	从产品交付，走向全生命周期价值交付</p>
-<p style="text-indent:2em;">
-	围绕场景全生命周期价值要求，亿纬锂能持续推进全球制造、全球合作、全球服务战略，匈牙利、马来西亚等海外制造基地建设稳步开展，其中马来西亚工厂已量产并启动三期规划。</p>
-<p style="text-indent:2em;">
-	公司将交付内容由单一产品升级为“产品＋数据包”，覆盖运行、退役和材料回收全链路，以数据支撑全生命周期价值。</p>
-<p style="text-indent:2em;">
-	面向新十年，陈翔以“让每一度电确定抵达”概括亿纬储能的价值主张：无论昼夜、高寒或热带、调频或容量型场景，均以可靠产品与解决方案，让每一度电抵达用户真正需要之处。</p>
-<p style="text-indent:2em;">
-	*数据来源：公司销售数据统计</p>]]></description></item>  </channel></rss>
+	罗德与施瓦茨业务涵盖<a href="https://www.elecfans.com/soft/data/50-103/" target="_blank"><u>测试测量</u></a>、技术系统、网络与网络安全，致力于打造一个更加安全、互联的世界。 成立90 年来，罗德与施瓦茨作为全球科技集团，通过发展尖端技术，不断突破技术界限。公司领先的产品和解决方案赋能众多行业客户，助其获得数字技术领导力。罗德与施瓦茨总部位于德国慕尼黑，作为一家私有企业，公司在全球范围内独立、长期、可持续地开展业务。</p>]]></description></item><item>    <title><![CDATA[NI CompactRIO 助力宾凯腾，打造储能电池柜多参数同步监测与安全预警系统]]></title>    <link>https://www.elecfans.com/d/9028660.html</link>    <guid>https://www.elecfans.com/d/9028660.html</guid>    <pubDate>2026-12-10 17:20:00</pubDate>    <description><![CDATA[<div class="vditor-preview__action"/><div class="vditor-reset"><p>“借助 NI CompactRIO 平台，我们将实时<a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>、可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a> <a href="https://www.elecfans.com/soft/data/30-91/" target="_blank"><u>FPGA</u></a> 和模块化 I/O 集成在一起，基于统一的时间基准，我们能够同步观测多项参数，并支持设备在现场独立运行及多台设备的集中远程管理，从而以同一套架构满足试验研究与现场在线监测的需求。”</p><p>——宾凯腾科技 邱小龙</p><p>在储能电池柜的安全监测中，温度一直是备受关注的指标。但如果<a href="https://www.elecfans.com/tags/温度传感器/" target="_blank"><u>温度传感器</u></a>显示一切正常，就能说明电池柜内部没有安全隐患吗？</p><p>答案是：未必。</p><p>电池在充放电和长期运行中，还可能出现膨胀、压力变化等现象。温度反映热状态，<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>提供<a href="https://m.elecfans.com/v/tag/2364/" target="_blank"><u>电气</u></a>运行信息，而应变——物体的相对形变——则为观察电池相关结构的变化提供了另一个视角。</p><p>如何把这些<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>结合起来，更全面地了解电池柜的运行状态？NI 合作伙伴深圳宾凯腾科技有限公司基于 NI CompactRIO 平台，开发了储能电池在线监测与安全预警系统。</p><h1><strong>多测几个信号，就能实现安全预警吗？</strong></h1><p>增加<a href="https://www.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>只是第一步。不同信号需要协调采集，数据需要及时处理，监测设备还要在现场持续运行。这正是 CompactRIO 集成模块化 I/O、可编程 FPGA 与实时处理器的价值所在。</p><h1><strong>NI 携手深圳宾凯腾，让多维度安全监测成为现实</strong></h1><p>这套方案采用 NI cRIO-9068 <a href="https://www.hqchip.com/app/1716" target="_blank"><u>控制器</u></a>及 NI I/O 模块，将电性能与物理状态信息接入同一平台，为储能电池的多参数观察、现场处理和异常报警提供支持。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabomAOy5RAAbFAjAJofw175.png" alt="图片1.png"/></p><p>图 1：监测设备外观</p><p><strong>模块化 I/O：把不同类型的信号接进来</strong></p><p>电流、温度、压力和应变等信号，需要不同的测量<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>。通过搭配相应的 I/O 模块、外部传感器及信号调理接口，系统可接入电压、电流、温度、膨胀压力、应变及气体等信号；<a href="https://bbs.elecfans.com/zhuti_lecture_1.html" target="_blank"><u>工程师</u></a>也可按不同电池柜的配置需求调整接入方式。</p><p><strong>可编程 FPGA：把电性能与形变放到同一时间轴上</strong></p><p>要分析电流变化与电池膨胀之间的关联，除了采集数值，还需要了解变化发生的时间。FPGA 组织采集时序，为多参数同步观察提供硬件基础，帮助工程师对照电性能变化与受力、形变数据。不同模块及调理链路的时延差异，需结合实际配置验证。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabpOAZY7-AASDfrtJJCw145.png" alt="图片2.png"/></p><p>图 2：内部硬件及 CompactRIO 集成结构</p><p><strong>实时处理器与 FPGA：让监测在现场独立运行</strong></p><p>储能在线监测需要设备持续采集、处理数据并响应异常。系统依托实时处理器与 FPGA，在设备端执行采集、分析、记录及报警任务，支持单机部署。多台设备还可联网，将数据汇总至上位管理平台，集中查看各电池柜的状态、历史记录和报警信息。</p><p>在数据分析层面，系统将 SOC、SOH、<a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>IR 等电性能评估，与膨胀压力、形变、气体变化等结构和状态信息结合起来，用于电池状态的多维度分析。</p><p><img src="https://file1.elecfans.com/web3/M00/80/8B/wKgzfmsabqKARNGfABAMbqToJoE272.png" alt="图片3.png"/></p><p>图 3：多设备集群监控架构</p><p><img src="https://file1.elecfans.com/web3/M00/80/81/wKgzfWsabqyABOAKABUxSk3ngRU244.png" alt="图片4.png"/></p><p>图 4：软件界面示意，包括设备管理与数据曲线</p><h1><strong>从“监测温度”到“理解风险”</strong></h1><p>回到最初的问题：为什么还要监测“变形”？因为电性能与物理状态数据相互补充，能为电池状态分析提供更全面的依据。CompactRIO 将多信号接入、采集时序组织与设备端处理结合起来，让这类监测能够部署到储能现场。</p><p>同一套开发基础也可用于电池膨胀特性研究，再按现场工况配置传感器、采样策略及报警条件。具体预警阈值和分析模型仍需通过实际工况验证。</p><p>如您对NI CompactRIO 产品感兴趣，立即联系NI专家咨询。</p></div>]]></description></item>  </channel></rss>
