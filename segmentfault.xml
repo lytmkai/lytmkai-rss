@@ -1,4 +1,284 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[用例写得没错，为什么还是错的 言达 ]]></title>    <link>https://segmentfault.com/a/1190000048460485</link>    <guid>https://segmentfault.com/a/1190000048460485</guid>    <pubDate>2026-12-13 15:01:25</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><strong>12</strong>-10 发过一篇，讲 AI 生成的接口用例里有不可判定的条目。那篇停在“发现了什么问题”，没回答“那该怎么取舍”。这一轮补的是取舍。<br/>对象还是那 4 个接口（登录、退款、文件上传、用户信息保存），共 183 条用例。这一轮做两件事：按新口径重筛范围，然后逐条对文档。<br/>一、一条判定标准，比按“安全/功能”分类更准<br/>上一轮我按“安全、性能、功能”给用例分类，结果越分越乱。最典型的是文件上传里的中文文件名——AI 把它归到“兼容”，我第一反应也跟着当成次要项，准备砍掉。<br/>想了一下不对。普通用户上传“合同 2026.pdf”是再正常不过的操作，这不是兼容问题，是功能问题。<br/>所以换了一条标准：<br/>正常用户正常操作就能碰上的，必测；必须靠特殊构造才能触发的，延后。按这条重筛，结论会变：<br/>用例<br/>归到哪<br/>结论<br/>5MB 临界、5MB+1B<br/>有人真的会上传大文件<br/>留<br/>10 秒 3 次限流<br/>用户连点几下就触发<br/>留<br/>中文/空格文件名<br/>普通用户必然遇到<br/>留<br/>5MB 慢速上传<br/>要限速工具才能造<br/>移出<br/>exe 改名 jpg、' or '1'='1、../../<br/>只有攻击者会构造<br/>移出<br/>双后缀 a.jpg.exe、伪造 Content-Type<br/>需要刻意绕过<br/>移出</p><p>这条标准的好处是不用争论“算不算安全测试”。一条用例该不该留，只看它能不能被正常操作触发。<br/>二、183 条筛到 160 条<br/>接口<br/>原条数<br/>保留<br/>移出<br/>修正<br/>用户登录<br/>36<br/>31<br/>5<br/>2<br/>退款申请<br/>55<br/>52<br/>3<br/>2<br/>文件上传<br/>47<br/>35<br/>12<br/>2<br/>用户信息保存<br/>45<br/>42<br/>3<br/>2<br/>合计<br/>183<br/>160<br/>23<br/>8</p><p>移出的 23 条没有删掉，全部放进附录，理由不是“不重要”，是“现在判不了”——要么依赖日志，要么依赖写盘路径、鉴权方案这类后端实现，要么依赖外部杀毒服务。<br/>有几个移出项值得单独说：登录的 TC-33、TC-34（token 有效期、多端互斥）被归到“实现细节”。不是不重要，是这两条要验的是会话策略，接口返回只能看到“成功”，看不到策略是否正确。这类放进功能用例表，执行的人做完也不知道该填通过还是失败。<br/>三、更麻烦的不是用例，是文档<br/>这一轮真正让我停下来的不是哪条用例写错了，而是登录接口的 TC-12。<br/>用例写的是：密码错误 1 次，预期 code=4002, msg="密码错误"。<br/>我一开始以为这条写错了——密码错误不该明确告诉调用方“是密码错了”，应该统一提示“账号或密码错误”，否则别人可以拿它探测哪些账号存在。<br/>回头对文档才发现：文档原文就是 账号不存在 code=4001、密码错误 code=4002，分开返回。用例一字不差照抄，写得完全正确。<br/>问题在于：用例越忠实于文档，这个缺陷就越稳定地被“验收通过”。4001 和 4002 能区分开，等于给了一个免费的账号枚举接口。<br/>处理方式是：TC-11 和 TC-12 不合并、不删，预期统一改成“记录实际返回的 code 与 msg”，两条要求互相比对——返回可区分就登记为设计风险，不判用例失败。因为这里错的是文档，不是用例，用例不该替产品做决定。<br/>这和上一篇的结论方向正好相反：<br/>上一篇：AI 把文档没写的东西写成了确定结论<br/>这一次：文档写了错的东西，用例如实执行<br/>两种都属于“用例可判定性”问题，但修法完全不同：前者改提示词，后者改文档，用例只能记录下来。<br/>四、文档到底缺什么<br/>顺着这条线，按四个要素把四份文档过了一遍：字段约束、枚举与格式、返回码、状态与前置。<br/>四份文档、四个要素，一共 16 次判定，结果是16 次全是“部分”，没有一次是“已写明”。<br/>要素<br/>四份文档的共性缺口<br/>字段约束<br/>长度按字符还是字节、是否 trim、是否区分大小写，四份都没统一<br/>枚举与格式<br/>businessType 是否大小写敏感、.jpeg 是否等同 .jpg，未定义<br/>返回码<br/>非法输入的码不统一（空文件、businessType 非法、金额为 0 分别返什么）<br/>状态与前置<br/>退款审核中的状态值、驳回后额度是否恢复，未定义</p><p>还有一条四份共同缺的：HTTP 状态码与业务 code 是否同源，一条都没写。<br/>这条最要命。code=4301 的时候，HTTP 返回 200 还是 4xx？如果 HTTP 是 200、业务码在 body 里，前端必须读 body 才能判断；如果是 4xx，前端可能直接走异常分支。这条不定，所有错误码相关的用例都只能写“记录实际”。<br/>五、下一轮<br/>把这四要素当成前置检查：文档缺项超过两项，就不进入用例设计，先拿着缺口去提需求。<br/>上一轮我以为瓶颈在提示词，这一轮发现更靠前——在文档。提示词写得再严，也补不了文档没写的东西。<br/>这轮最值钱的不是筛掉的那 23 条，是想明白一件事：用例正确和被测对象正确，是两件事。</p><p>文中用例原文来自 2026-12-04 的四份导出记录；范围收敛与修正完成于 2026-12-13，原始 183 条保留 160 条、移出 23 条、修正 8 条。</p>]]></description></item><item>    <title><![CDATA[一起来看看我是如何使用 ew-solid-press 搭建 ew-color-picker 官网文档]]></title>    <link>https://segmentfault.com/a/1190000048460443</link>    <guid>https://segmentfault.com/a/1190000048460443</guid>    <pubDate>2026-12-13 14:02:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>一起来看看我是如何使用 ew-solid-press 搭建 ew-color-picker 官网文档站点的</h2><h3>一、背景：仓库里现在的文档站是什么样</h3><p>ew-color-picker 仓库早期存在过 VitePress 旧站，后来文档站收敛为单一的 ew-solid-press 站点（提交 <code>9362e0c7</code>），旧站入口也已移除（提交 <code>3e06de38</code>）。</p><p>当前文档站在 <code>docs/</code> 目录：</p><ul><li>框架：<code>ew-solid-press@0.0.6</code></li><li>运行时：<code>solid-js@1.9</code></li><li>构建工具：Vite 6</li><li>主题：<code>ew-solid-press-theme-skins@0.0.2</code></li><li>内容：<code>docs/content/en</code> 与 <code>docs/content/zh</code></li><li>成品：预渲染的静态站点，发布到 GitHub Pages</li></ul><p>ew-color-picker 本身是原生 DOM + TypeScript 的组件库；文档站是独立包，技术栈不需要和组件库一致。</p><h3>二、ew-solid-press 是什么</h3><p>它的 npm 描述是：</p><blockquote>VitePress-like static documentation framework for Solid.js: markdown content, SSG, local search, component-docs layout and an official ew-solid-ui theme.</blockquote><p>官方文档：<a href="https://link.segmentfault.com/?enc=DpZppKoxR%2FFGSyzCMd2eNw%3D%3D.fAKetg%2FP9qksWMGJkt5cgqtu7YulHF0eWYWsnovwqi%2Bj9nAbMPscfwR9XSm6850LLzVbEaPfZ9Dwtv%2FlZFxakQ%3D%3D" rel="nofollow" target="_blank">https://eveningwater.github.io/ew-solid-ui/ew-solid-press/</a> ；国内访问：<a href="https://link.segmentfault.com/?enc=TNCUy5xwx%2BhanCfJDxgNwg%3D%3D.cvpPokAKn2Y4Mrip2b1cZUEmsbu8uL78yvpR0h2RiVHzT0DkoKWP0%2BN6Htgi82iyD83vrKH%2FGVymOtjZd1aFug%3D%3D" rel="nofollow" target="_blank">https://ew-solid-ui.eveningwater.com/ew-solid-press/</a> 。</p><p>结合仓库里的实际使用，可以确认这些能力：</p><ul><li>约定式内容目录与路由；</li><li>SSG 预渲染（最近一次构建输出 84 个页面）；</li><li>基于 MiniSearch 的本地搜索，中文用 <code>Intl.Segmenter</code> 分词；</li><li><code>locales</code> 多语言；</li><li>导航、侧边栏、右侧目录（outline）、页脚（由主题渲染）；</li><li>markdown-it + Shiki，代码高亮可分别指定亮色 / 暗色主题；</li><li>主题可替换，主题本身可以是独立 npm 包；</li><li><code>DocsPlugin</code> 构建期钩子。</li></ul><p>CLI 只有四个命令：</p><pre><code class="bash">ew-solid-press init       # 创建文档站脚手架
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[你写的 id，怎么跑到 window 上了？ 程序员蜡笔熊 ]]></title>    <link>https://segmentfault.com/a/1190000048460676</link>    <guid>https://segmentfault.com/a/1190000048460676</guid>    <pubDate>2026-12-13 17:01:23</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>这一篇了解一下 HTML 的<strong>命名访问（named access）</strong>：<code>id</code>、<code>name</code>、表单控件、集合、<code>let</code>/<code>var</code>、iframe、Shadow DOM，以及它带来的 DOM clobbering（DOM 污染） 安全问题。</p><p>先看一个页面：</p><pre><code class="html">&lt;div id="foo"&gt;foo&lt;/div&gt;
+&lt;script&gt;
+  console.log(window.foo)
+  console.log(foo)
+&lt;/script&gt;</code></pre><p>控制台里，两个都能拿到那个 <code>&lt;div&gt;</code>，而且：</p><pre><code class="js">window.foo === document.getElementById('foo') // true
+document.foo                                  // undefined</code></pre><p>为什么 <code>id</code> 会变成 <code>window</code> 上的属性？为什么 <code>document</code> 上没有？为什么换个 <code>name</code>、放进 <code>&lt;form&gt;</code>、放进 Shadow DOM，结果又不一样？</p><h2>1. window 上有一层“按名字查元素”的索引</h2><p>浏览器给 <code>window</code> 加了一层命名属性。查找顺序大致是：</p><ol><li><code>window</code> 自己已有的属性/方法优先（<code>location</code>、<code>document</code>、<code>top</code>、<code>name</code> 等）；</li><li>然后才是 HTML 元素的命名访问。</li></ol><p>哪些元素会进入这层索引？</p><ul><li><strong>任何有 <code>id</code> 的元素</strong>；</li><li><strong>某些有 <code>name</code> 的元素</strong>：<code>a</code>、<code>form</code>、<code>img</code>、<code>iframe</code>、<code>object</code>、<code>embed</code>、<code>area</code> 等（不同规范版本略有差异）；</li><li><strong>多个同名元素</strong>：返回一个 <code>HTMLCollection</code>；</li><li>只作用于 <code>window</code>，不作用于 <code>document</code>（<code>document.foo</code> 是 <code>undefined</code>）。</li></ul><p>注意：不是所有 <code>name</code> 都会变成 <code>window</code> 属性。<code>&lt;input name="username"&gt;</code> 不会变成 <code>window.username</code>，但它会变成<strong>所在 form</strong> 的属性。</p><h2>2. id、name、iframe、重复 id</h2><p>完整页面：</p><pre><code class="html">&lt;!doctype html&gt;
+&lt;html&gt;
+&lt;body&gt;
+  &lt;div id="foo"&gt;foo&lt;/div&gt;
+  &lt;div id="dup"&gt;one&lt;/div&gt;
+  &lt;div id="dup"&gt;two&lt;/div&gt;
+
+  &lt;img id="imgId" name="pic" src="x.png"&gt;
+
+  &lt;form id="formId" name="login"&gt;
+    &lt;input name="username" value="alice"&gt;
+    &lt;input name="username" value="bob"&gt;
+    &lt;input type="radio" name="plan" value="a"&gt;
+    &lt;input type="radio" name="plan" value="b"&gt;
+    &lt;input name="action" value="shadow-action"&gt;
+    &lt;button name="submit" value="go"&gt;go&lt;/button&gt;
+  &lt;/form&gt;
+
+  &lt;iframe name="frame"&gt;&lt;/iframe&gt;
+  &lt;div id="name"&gt;named-name&lt;/div&gt;
+
+  &lt;script&gt;
+    function describe(x) {
+      if (x === null) return 'null'
+      if (x === undefined) return 'undefined'
+      return {
+        type: typeof x,
+        ctor: x.constructor &amp;&amp; x.constructor.name,
+        tag: x.tagName || null,
+        length: typeof x.length === 'number' ? x.length : null
+      }
+    }
+
+    const form = document.getElementById('formId')
+
+    window.__out = {
+      windowFoo: describe(window.foo),
+      windowDup: describe(window.dup),
+      windowPic: describe(window.pic),
+      windowLogin: describe(window.login),
+      windowFrame: describe(window.frame),
+      windowName: describe(window.name),
+      windowImgId: describe(window.imgId),
+      windowFormId: describe(window.formId),
+      windowUsername: describe(window.username),
+      documentFoo: describe(document.foo),
+      documentAllFoo: describe(document.all.foo),
+      documentAllUsername: describe(document.all.username),
+      docFormsLogin: describe(document.forms.login),
+      docImagesPic: describe(document.images.pic),
+      sameFoo: window.foo === document.getElementById('foo'),
+      dupLength: document.querySelectorAll('#dup').length,
+      formUsername: describe(form.username),
+      formPlan: describe(form.plan),
+      formElementsUsername: describe(form.elements.username),
+      formNamedItem: describe(form.elements.namedItem('username')),
+      formElementsLength: form.elements.length,
+      formNames: [...form.elements].map((e) =&gt; e.name),
+      formAction: describe(form.action),
+      formSubmit: describe(form.submit),
+      formActionValue: typeof form.action === 'string' ? form.action : null,
+      formSubmitType: typeof form.submit
+    }
+  &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre><p>实际输出（Chromium 156.0.8078.4）：</p><pre><code class="text">window.foo        HTMLDivElement      DIV
+window.dup        HTMLCollection      length=2
+window.pic        HTMLImageElement    IMG
+window.login      HTMLFormElement     FORM
+window.frame      Window
+window.name       string              （不是那个 div）
+window.imgId      HTMLImageElement    IMG
+window.formId     HTMLFormElement     FORM
+window.username   undefined
+document.foo      undefined
+document.all.foo  HTMLDivElement      DIV
+document.all.username  HTMLCollection length=2
+document.forms.login   HTMLFormElement
+document.images.pic    HTMLImageElement
+window.foo === getElementById('foo')  true
+document.querySelectorAll('#dup').length  2</code></pre><p>几个点：</p><ul><li><strong>有 id 就会进 window</strong>：<code>foo</code>、<code>imgId</code>、<code>formId</code> 都是；</li><li><strong>某些 name 也会</strong>：<code>pic</code>、<code>login</code>、<code>frame</code> 是 <code>name</code> 进来的；</li><li><strong>重复 id 变成 HTMLCollection</strong>：<code>window.dup</code> 不是第一个元素，而是一个长度 2 的集合；</li><li><strong><code>window.name</code> 是字符串</strong>：<code>&lt;div id="name"&gt;</code> 不会覆盖它；</li><li><strong>input 的 name 不进 window</strong>：<code>window.username</code> 是 <code>undefined</code>；</li><li><strong>document 没有这层命名访问</strong>：<code>document.foo</code> 是 <code>undefined</code>；</li><li><strong><code>document.all</code> 是历史遗留的命名访问入口</strong>：<code>document.all.foo</code> 能拿到，但别在新代码里用。</li></ul><p><strong>避免写法：</strong><br/>不要用 <code>window.foo</code> / <code>foo</code> 拿元素。</p><pre><code class="js">// 不要
+const el = foo
+
+// 要
+const el = document.getElementById('foo')</code></pre><h2>3. 表单控制件的 name，会变成 form 的属性</h2><p>同一个表单：</p><pre><code class="html">&lt;form id="loginForm" name="login"&gt;
+  &lt;input name="username" value="alice"&gt;
+  &lt;input name="username" value="bob"&gt;
+
+  &lt;input type="radio" name="plan" value="a"&gt;
+  &lt;input type="radio" name="plan" value="b"&gt;
+
+  &lt;input name="action" value="shadow-action"&gt;
+  &lt;button name="submit" value="go"&gt;go&lt;/button&gt;
+&lt;/form&gt;</code></pre><p>实际：</p><pre><code class="text">form.username           RadioNodeList  length=2
+form.plan               RadioNodeList  length=2
+form.elements.username  RadioNodeList  length=2
+form.elements.namedItem('username')  RadioNodeList  length=2
+
+form.elements.length = 6
+form.elements 的 name = ["username","username","plan","plan","action","submit"]
+
+form.action   HTMLInputElement     ← 不是字符串 URL 了
+form.submit   HTMLButtonElement    ← 不是函数了
+typeof form.submit = "object"</code></pre><p>这里有两个经典坑：</p><ol><li><strong>重复 name 返回 <code>RadioNodeList</code></strong>，不是单个 input。取单个值要 <code>form.elements.namedItem('username')</code> 再按需遍历/取 value。</li><li><p><strong>控件 name 会遮住 form 自己的属性/方法</strong>：</p><ul><li><code>form.action</code> 本来是字符串，现在变成那个 <code>name="action"</code> 的 input；</li><li><code>form.submit</code> 本来是方法，现在变成那个 <code>name="submit"</code> 的 button；</li><li><code>form.submit()</code> 会报错，因为 <code>form.submit</code> 不是函数。</li></ul></li></ol><p>完整复现代码：</p><pre><code class="html">&lt;!doctype html&gt;
+&lt;html&gt;
+&lt;body&gt;
+  &lt;form id="loginForm" name="login"&gt;
+    &lt;input name="username" value="alice"&gt;
+    &lt;input name="username" value="bob"&gt;
+    &lt;input type="radio" name="plan" value="a"&gt;
+    &lt;input type="radio" name="plan" value="b"&gt;
+    &lt;input name="action" value="shadow-action"&gt;
+    &lt;button name="submit" value="go"&gt;go&lt;/button&gt;
+  &lt;/form&gt;
+
+  &lt;script&gt;
+    const form = document.getElementById('loginForm')
+
+    console.log(form.username.constructor.name)      // RadioNodeList
+    console.log(form.username.length)                // 2
+    console.log(form.elements.namedItem('username')) // RadioNodeList(2)
+
+    console.log(form.elements.length)                // 6
+    console.log([...form.elements].map((e) =&gt; e.name)) // ["username","username","plan","plan","action","submit"]
+
+    console.log(form.action.constructor.name)        // HTMLInputElement
+    console.log(form.submit.constructor.name)        // HTMLButtonElement
+    console.log(typeof form.submit)                  // object
+
+    // 下面这行会抛 TypeError: form.submit is not a function
+    // form.submit()
+  &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre><p><strong>避免写法：</strong><br/>表单控件不要叫 <code>action</code>、<code>submit</code>、<code>method</code>、<code>target</code>、<code>length</code>、<code>elements</code> 这些和 form 自身属性同名的名字；调用提交用 <code>form.requestSubmit()</code>（或 <code>HTMLFormElement.prototype.submit.call(form)</code>），别在控件名冲突时硬调 <code>form.submit()</code>。</p><pre><code class="js">// 原生提交：会走浏览器导航，页面会刷新
+form.requestSubmit()
+
+// 如果确实被 name=submit 遮住了，可以这样拿原型方法
+HTMLFormElement.prototype.submit.call(form)</code></pre><h2>4. <code>let</code>、<code>var</code>、module 和命名访问的优先级</h2><p>HTML：</p><pre><code class="html">&lt;div id="foo"&gt;foo&lt;/div&gt;
+&lt;div id="bar"&gt;bar&lt;/div&gt;
+
+&lt;script&gt;
+  window.__out = {}
+  window.__out.before = {
+    globalFoo: typeof foo,
+    windowFoo: window.foo &amp;&amp; window.foo.tagName,
+    globalBar: typeof bar,
+    windowBar: window.bar &amp;&amp; window.bar.tagName
+  }
+&lt;/script&gt;
+
+&lt;script&gt;
+  let foo = 'lexical'
+  window.__out.afterLet = {
+    lexicalFoo: foo,
+    windowFoo: window.foo &amp;&amp; window.foo.tagName,
+    typeWindowFoo: typeof window.foo
+  }
+&lt;/script&gt;
+
+&lt;script&gt;
+  var bar = 'var'
+  window.__out.afterVar = {
+    bar,
+    windowBar: window.bar,
+    typeWindowBar: typeof window.bar
+  }
+&lt;/script&gt;
+
+&lt;script type="module"&gt;
+  window.__out.module = {
+    moduleFoo: typeof foo,
+    moduleBar: typeof bar,
+    windowFoo: window.foo &amp;&amp; window.foo.tagName,
+    windowBar: window.bar
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">before:
+  typeof foo = object        window.foo = DIV
+  typeof bar = object        window.bar = DIV
+
+afterLet:
+  foo = "lexical"            window.foo = DIV
+  typeof window.foo = object
+
+afterVar:
+  bar = "var"                window.bar = "var"
+  typeof window.bar = string
+
+module:
+  typeof foo = string        // "lexical"
+  typeof bar = string        // "var"
+  window.foo = DIV
+  window.bar = "var"</code></pre><p>结论：</p><ul><li>顶层 <code>let</code> 创建<strong>全局词法绑定</strong>，会遮住同名的命名属性；<code>window.foo</code> 还是元素；</li><li>顶层 <code>var</code> 直接创建/覆盖 <code>window</code> 属性；<code>var bar</code> 把原来的 <code>window.bar</code> 元素覆盖成字符串；</li><li>module 里能读到全局词法绑定（<code>foo = "lexical"</code>），但 <code>window.foo</code> 仍是元素；</li><li>命名访问只是 <code>window</code> 的属性，不是 JS 的词法作用域。</li></ul><p><strong>避免写法：</strong><br/>不要用 <code>var</code> 和 id/name 同名；不要把“全局变量”当 DOM 查询。</p><pre><code class="js">// 避免
+var foo = document.getElementById('foo')
+
+// 要
+const fooEl = document.getElementById('foo')</code></pre><h2>5. Shadow DOM 里的 id，不会跑到 window 上</h2><pre><code class="html">&lt;!doctype html&gt;
+&lt;html&gt;
+&lt;body&gt;
+  &lt;div id="host"&gt;&lt;/div&gt;
+  &lt;div id="light-child"&gt;light&lt;/div&gt;
+
+  &lt;script&gt;
+    const host = document.getElementById('host')
+    const sr = host.attachShadow({ mode: 'open' })
+    sr.innerHTML = '&lt;div id="shadow-child"&gt;shadow&lt;/div&gt;'
+
+    window.__out = {
+      windowHost: window.host &amp;&amp; window.host.tagName,
+      windowShadowChild: typeof window.shadowChild,
+      documentGetShadow: document.getElementById('shadow-child'),
+      shadowGet: sr.getElementById('shadow-child') &amp;&amp; sr.getElementById('shadow-child').textContent,
+      documentAllShadow: document.all['shadow-child'] || null,
+      lightChild: document.getElementById('light-child').textContent
+    }
+  &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre><p>实际：</p><pre><code class="text">window.host             DIV
+window.shadowChild      undefined
+document.getElementById('shadow-child')  null
+sr.getElementById('shadow-child').textContent  shadow
+document.all['shadow-child']  null
+#light-child             light</code></pre><p>Shadow DOM 是独立的树：</p><ul><li>shadow 内的 id 不会进入 <code>window</code> 的命名访问；</li><li><code>document.getElementById</code> 也找不到；</li><li>必须通过 <code>shadowRoot.getElementById</code> / <code>shadowRoot.querySelector</code>；</li><li>这正好是 Web Components 隔离样式和查询的基础。</li></ul><p><strong>避免写法：</strong><br/>组件内部不要依赖全局 id 查询；用 <code>shadowRoot.querySelector</code>。</p><pre><code class="js">const el = this.shadowRoot.querySelector('#shadow-child')</code></pre><h2>6. 内置属性优先，id 抢不过 location/document/top</h2><pre><code class="html">&lt;div id="location"&gt;loc&lt;/div&gt;
+&lt;div id="document"&gt;doc&lt;/div&gt;
+&lt;div id="top"&gt;top&lt;/div&gt;
+&lt;div id="foo"&gt;foo&lt;/div&gt;
+
+&lt;script&gt;
+  window.__out = {
+    location: window.location.constructor.name,
+    locationIsElement: window.location instanceof HTMLElement,
+    document: window.document.constructor.name,
+    documentIsElement: window.document instanceof HTMLElement,
+    top: window.top.constructor.name,
+    topIsElement: window.top instanceof HTMLElement,
+    foo: window.foo.tagName,
+    fooEq: window.foo === document.getElementById('foo')
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">window.location  Location        isElement=false
+window.document  HTMLDocument    isElement=false
+window.top       Window          isElement=false
+window.foo       DIV             fooEq=true</code></pre><p>命名访问的优先级低于 window 已有属性，所以：</p><ul><li><code>&lt;div id="location"&gt;</code> 不会覆盖 <code>window.location</code>；</li><li><code>&lt;div id="document"&gt;</code> 不会覆盖 <code>window.document</code>；</li><li><code>&lt;div id="top"&gt;</code> 不会覆盖 <code>window.top</code>；</li><li>普通名字 <code>foo</code> 才会被命名访问接管。</li></ul><p>这也是为什么 <code>window.name</code> 是字符串，而不是 <code>&lt;div id="name"&gt;</code>。</p><p><strong>避免写法：</strong><br/>不要拿内置全局名（<code>location</code>、<code>document</code>、<code>top</code>、<code>parent</code>、<code>name</code>、<code>length</code>、<code>closed</code> 等）当元素 id；即使不覆盖，也会让读代码的人误解。</p><h2>7. iframe 的 name 会变成 WindowProxy</h2><pre><code class="html">&lt;iframe name="frame"&gt;&lt;/iframe&gt;
+&lt;script&gt;
+  console.log(window.frame.constructor.name) // Window
+  console.log(window.frames.frame === window.frame) // true
+&lt;/script&gt;</code></pre><p><code>window.frame</code> 不是 iframe 元素，而是 iframe 的 <strong>WindowProxy</strong>；可以继续访问 <code>window.frame.document</code>。这和 <code>id</code> 拿到的 <code>HTMLIFrameElement</code> 不一样：</p><pre><code class="html">&lt;iframe id="frameId" name="frame"&gt;&lt;/iframe&gt;
+&lt;script&gt;
+  window.frameId.tagName   // "IFRAME"
+  window.frame.constructor.name // "Window"
+&lt;/script&gt;</code></pre><p><strong>避免写法：</strong><br/>要操作 iframe 元素用 <code>getElementById</code>；要操作它的 window 用 <code>iframe.contentWindow</code>，不要依赖 <code>window.frame</code>。</p><h2>8. 动态加 id，window 上会立刻出现；删掉又消失</h2><pre><code class="html">&lt;script&gt;
+  console.log(typeof window.later) // undefined
+
+  const d = document.createElement('div')
+  d.id = 'later'
+  d.textContent = 'later'
+  document.body.append(d)
+
+  console.log(window.later.tagName) // DIV
+
+  d.remove()
+  console.log(typeof window.later)  // undefined
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">before:       undefined
+after append: DIV
+after remove: undefined</code></pre><p>命名访问是<strong>活的</strong>，不是加载时拍快照；这也意味着：</p><ul><li>组件挂载/卸载会改变 <code>window</code> 上的名字；</li><li>两个组件用同一个 id，会互相覆盖/合并成集合；</li><li>依赖 <code>window.foo</code> 的代码，在元素被移除后会突然变成 <code>undefined</code>。</li></ul><p><strong>避免写法：</strong><br/>不要用动态 id 当全局状态；用 <code>ref</code>、<code>querySelector</code>、组件实例。</p><h2>9. 工程里怎么避免这些坑</h2><ul><li><strong>查元素</strong>：<code>getElementById</code>、<code>querySelector</code>、<code>form.elements.namedItem</code>；</li><li><strong>表单控件</strong>：避免 <code>action</code>、<code>submit</code>、<code>method</code>、<code>target</code>、<code>length</code>、<code>elements</code> 这些名字；</li><li><strong>全局变量</strong>：不要用 <code>var</code> 和 id/name 同名；模块里用 <code>const</code>/<code>let</code>；</li><li><strong>Web Components</strong>：Shadow DOM 内用 <code>shadowRoot.querySelector</code>，不要依赖全局 id；</li><li><strong>iframe</strong>：元素用 <code>iframe</code> 引用，window 用 <code>contentWindow</code>；</li><li><strong>SSR/ hydration</strong>：别在模块顶层读 <code>window.foo</code>，首屏和客户端可能不一致；</li><li><strong>安全</strong>：命名访问是 DOM clobbering 的入口之一。用户能注入带 <code>id</code>/<code>name</code> 的 HTML 时，可能遮住/伪造全局变量；HTML sanitizer 要限制 id/name，业务代码不要依赖全局命名。</li></ul><p>一个典型的 DOM clobbering（DOM 污染） 例子：</p><pre><code class="html">&lt;form id="config"&gt;
+  &lt;input name="isAdmin" value="true"&gt;
+&lt;/form&gt;
+
+&lt;script&gt;
+  // 危险：如果 config 来自用户 HTML，window.config 可能是攻击者构造的表单
+  if (window.config.isAdmin.value === 'true') {
+    // ...
+  }
+&lt;/script&gt;</code></pre><p><strong>避免写法：</strong></p><pre><code class="js">// 不要从全局命名访问读配置
+const config = window.config
+
+// 要
+const config = JSON.parse(document.getElementById('config-data').textContent)</code></pre><h2>面试题</h2><p><strong>Q1：为什么 <code>window.foo</code> 能拿到 <code>&lt;div id="foo"&gt;</code>，但 <code>document.foo</code> 不行？</strong></p><p>答：<code>window</code> 有命名访问（named properties），会把有 id 的元素和部分有 name 的元素暴露成属性；<code>document</code> 没有这层通用命名访问（<code>document.all</code> 是历史遗留入口）。</p><p><strong>Q2：多个元素同 id 时，<code>window.foo</code> 返回什么？</strong></p><p>答：返回 <code>HTMLCollection</code>，不是第一个元素；<code>document.getElementById('foo')</code> 返回第一个。</p><p><strong>Q3：<code>&lt;input name="username"&gt;</code> 会变成 <code>window.username</code> 吗？</strong></p><p>答：不会。input 的 name 不是 window 命名访问的来源；它会变成所在 form 的属性（重复时是 <code>RadioNodeList</code>）。</p><p><strong>Q4：表单里 <code>name="action"</code> / <code>name="submit"</code> 会有什么问题？</strong></p><p>答：会遮住 <code>form.action</code>（字符串）和 <code>form.submit</code>（方法）；<code>form.action</code> 变成控件，<code>form.submit()</code> 会报错。<code>form.requestSubmit()</code> 可以触发带 <code>submit</code> 事件的原生提交（可 <code>preventDefault</code>）；<code>HTMLFormElement.prototype.submit.call(form)</code> 绕过 <code>submit</code> 事件，拦不住导航，只适合确实要原生提交的场景。</p><p><strong>Q5：Shadow DOM 里的 id 会变成 window 属性吗？</strong></p><p>答：不会。Shadow DOM 是独立树，<code>window</code> 和 <code>document</code> 都看不到里面的 id；要用 <code>shadowRoot.getElementById/querySelector</code>。</p><h2>下篇预告</h2><p>下一卷聊 <strong><code>&lt;template&gt;</code> 里的内容到底在哪</strong>：为什么 <code>template.innerHTML</code> 有内容，<code>template.childNodes</code> 却是空的，<code>content</code> 和 <code>innerHTML</code> 到底差在哪，以及它和 Shadow DOM 的关系。</p><hr/><p><strong>参考资料</strong></p><ol><li>WHATWG HTML Standard — Named access on the Window object：<a href="https://link.segmentfault.com/?enc=gLCARw2nN4NG0FOzahOtrg%3D%3D.l3P3BN0H817mfTEjuZTVKGBomSCGET8JUGm%2FRPyKzXgIn00dn7KqOpwhhz2zzZXBYQYj%2Bq16HFZcdW3jInl5xRhbZrIQbl84zPiaM3bshEddBO1ldlwZFia6VGsszAS%2F" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/nav-history-apis.html#...</a></li><li>WHATWG HTML Standard — <code>document.all</code>：<a href="https://link.segmentfault.com/?enc=BGAZG7%2BGAoDerlSf3xGwbA%3D%3D.tgraby1wlTIwd4s4%2Fe5%2B3GOZjMteQ4GidsW1ekiLF29Yx6QFppdIcWm64QrcXY87LC5gjV8JVc0%2BrwuI5peQkImdfeedX5IsNR7YQHLQuYg%3D" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/obsolete.html#dom-docu...</a></li><li>MDN — <code>Window</code>：<a href="https://link.segmentfault.com/?enc=ImWlyIjWv2yUw%2BEooqnLeA%3D%3D.24bmaYxeh1kFENAFuIBNFsvsTjSHi850nAwBYcqDpux7b2QwNcYdMR1fWSeodZ5C2WluWKO7BvNenvad%2BFQEDw%3D%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/Window</a></li><li>MDN — <code>HTMLFormElement.elements</code>：<a href="https://link.segmentfault.com/?enc=%2FNH3jNEUWZAAIMeSFp9wNQ%3D%3D.RUrBd7GDtCHsE15NcHiGB2BWogrKk10VuIm7IrSPq00EC%2BhQeaXLc2p1yaeN8wd3OqEYHVO2otO2RtUL3gLVa8VgSLOk0p%2FrrEhI9oOlIYI%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/HTMLFormElem...</a></li><li>MDN — <code>RadioNodeList</code>：<a href="https://link.segmentfault.com/?enc=vvGfT6qTR8uK6VuNSYNbBQ%3D%3D.pB2IYksX%2Bo1lgfVFoekRrYzKk5kfJVSX2vwB6z5TOw8rOLtO3puklIlVjMM6Supi7GYtvFqkFcfpm1ouLusnpw%3D%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/RadioNodeList</a></li><li>MDN — Shadow DOM：<a href="https://link.segmentfault.com/?enc=i6JVaMgF22mWWT745i4ATw%3D%3D.jkGmFOegyXtZcXbPnp%2BbWjErpvY6hx23oEYMmsj8fNaOdQ9zTTwWG089Iryy7je36l2g6jKhXVcOu88jxtJOVmt8mnNMPbuh4UAXJPSnvJCGgS7mryD1y%2B5R7eTs59CT" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/Web_componen...</a></li></ol>]]></description></item><item>    <title><![CDATA[用例写得没错，为什么还是错的 言达 ]]></title>    <link>https://segmentfault.com/a/1190000048460485</link>    <guid>https://segmentfault.com/a/1190000048460485</guid>    <pubDate>2026-12-13 15:01:25</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><strong>12</strong>-10 发过一篇，讲 AI 生成的接口用例里有不可判定的条目。那篇停在“发现了什么问题”，没回答“那该怎么取舍”。这一轮补的是取舍。<br/>对象还是那 4 个接口（登录、退款、文件上传、用户信息保存），共 183 条用例。这一轮做两件事：按新口径重筛范围，然后逐条对文档。<br/>一、一条判定标准，比按“安全/功能”分类更准<br/>上一轮我按“安全、性能、功能”给用例分类，结果越分越乱。最典型的是文件上传里的中文文件名——AI 把它归到“兼容”，我第一反应也跟着当成次要项，准备砍掉。<br/>想了一下不对。普通用户上传“合同 2026.pdf”是再正常不过的操作，这不是兼容问题，是功能问题。<br/>所以换了一条标准：<br/>正常用户正常操作就能碰上的，必测；必须靠特殊构造才能触发的，延后。按这条重筛，结论会变：<br/>用例<br/>归到哪<br/>结论<br/>5MB 临界、5MB+1B<br/>有人真的会上传大文件<br/>留<br/>10 秒 3 次限流<br/>用户连点几下就触发<br/>留<br/>中文/空格文件名<br/>普通用户必然遇到<br/>留<br/>5MB 慢速上传<br/>要限速工具才能造<br/>移出<br/>exe 改名 jpg、' or '1'='1、../../<br/>只有攻击者会构造<br/>移出<br/>双后缀 a.jpg.exe、伪造 Content-Type<br/>需要刻意绕过<br/>移出</p><p>这条标准的好处是不用争论“算不算安全测试”。一条用例该不该留，只看它能不能被正常操作触发。<br/>二、183 条筛到 160 条<br/>接口<br/>原条数<br/>保留<br/>移出<br/>修正<br/>用户登录<br/>36<br/>31<br/>5<br/>2<br/>退款申请<br/>55<br/>52<br/>3<br/>2<br/>文件上传<br/>47<br/>35<br/>12<br/>2<br/>用户信息保存<br/>45<br/>42<br/>3<br/>2<br/>合计<br/>183<br/>160<br/>23<br/>8</p><p>移出的 23 条没有删掉，全部放进附录，理由不是“不重要”，是“现在判不了”——要么依赖日志，要么依赖写盘路径、鉴权方案这类后端实现，要么依赖外部杀毒服务。<br/>有几个移出项值得单独说：登录的 TC-33、TC-34（token 有效期、多端互斥）被归到“实现细节”。不是不重要，是这两条要验的是会话策略，接口返回只能看到“成功”，看不到策略是否正确。这类放进功能用例表，执行的人做完也不知道该填通过还是失败。<br/>三、更麻烦的不是用例，是文档<br/>这一轮真正让我停下来的不是哪条用例写错了，而是登录接口的 TC-12。<br/>用例写的是：密码错误 1 次，预期 code=4002, msg="密码错误"。<br/>我一开始以为这条写错了——密码错误不该明确告诉调用方“是密码错了”，应该统一提示“账号或密码错误”，否则别人可以拿它探测哪些账号存在。<br/>回头对文档才发现：文档原文就是 账号不存在 code=4001、密码错误 code=4002，分开返回。用例一字不差照抄，写得完全正确。<br/>问题在于：用例越忠实于文档，这个缺陷就越稳定地被“验收通过”。4001 和 4002 能区分开，等于给了一个免费的账号枚举接口。<br/>处理方式是：TC-11 和 TC-12 不合并、不删，预期统一改成“记录实际返回的 code 与 msg”，两条要求互相比对——返回可区分就登记为设计风险，不判用例失败。因为这里错的是文档，不是用例，用例不该替产品做决定。<br/>这和上一篇的结论方向正好相反：<br/>上一篇：AI 把文档没写的东西写成了确定结论<br/>这一次：文档写了错的东西，用例如实执行<br/>两种都属于“用例可判定性”问题，但修法完全不同：前者改提示词，后者改文档，用例只能记录下来。<br/>四、文档到底缺什么<br/>顺着这条线，按四个要素把四份文档过了一遍：字段约束、枚举与格式、返回码、状态与前置。<br/>四份文档、四个要素，一共 16 次判定，结果是16 次全是“部分”，没有一次是“已写明”。<br/>要素<br/>四份文档的共性缺口<br/>字段约束<br/>长度按字符还是字节、是否 trim、是否区分大小写，四份都没统一<br/>枚举与格式<br/>businessType 是否大小写敏感、.jpeg 是否等同 .jpg，未定义<br/>返回码<br/>非法输入的码不统一（空文件、businessType 非法、金额为 0 分别返什么）<br/>状态与前置<br/>退款审核中的状态值、驳回后额度是否恢复，未定义</p><p>还有一条四份共同缺的：HTTP 状态码与业务 code 是否同源，一条都没写。<br/>这条最要命。code=4301 的时候，HTTP 返回 200 还是 4xx？如果 HTTP 是 200、业务码在 body 里，前端必须读 body 才能判断；如果是 4xx，前端可能直接走异常分支。这条不定，所有错误码相关的用例都只能写“记录实际”。<br/>五、下一轮<br/>把这四要素当成前置检查：文档缺项超过两项，就不进入用例设计，先拿着缺口去提需求。<br/>上一轮我以为瓶颈在提示词，这一轮发现更靠前——在文档。提示词写得再严，也补不了文档没写的东西。<br/>这轮最值钱的不是筛掉的那 23 条，是想明白一件事：用例正确和被测对象正确，是两件事。</p><p>文中用例原文来自 2026-12-04 的四份导出记录；范围收敛与修正完成于 2026-12-13，原始 183 条保留 160 条、移出 23 条、修正 8 条。</p>]]></description></item><item>    <title><![CDATA[一起来看看我是如何使用 ew-solid-press 搭建 ew-color-picker 官网文档]]></title>    <link>https://segmentfault.com/a/1190000048460443</link>    <guid>https://segmentfault.com/a/1190000048460443</guid>    <pubDate>2026-12-13 14:02:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>一起来看看我是如何使用 ew-solid-press 搭建 ew-color-picker 官网文档站点的</h2><h3>一、背景：仓库里现在的文档站是什么样</h3><p>ew-color-picker 仓库早期存在过 VitePress 旧站，后来文档站收敛为单一的 ew-solid-press 站点（提交 <code>9362e0c7</code>），旧站入口也已移除（提交 <code>3e06de38</code>）。</p><p>当前文档站在 <code>docs/</code> 目录：</p><ul><li>框架：<code>ew-solid-press@0.0.6</code></li><li>运行时：<code>solid-js@1.9</code></li><li>构建工具：Vite 6</li><li>主题：<code>ew-solid-press-theme-skins@0.0.2</code></li><li>内容：<code>docs/content/en</code> 与 <code>docs/content/zh</code></li><li>成品：预渲染的静态站点，发布到 GitHub Pages</li></ul><p>ew-color-picker 本身是原生 DOM + TypeScript 的组件库；文档站是独立包，技术栈不需要和组件库一致。</p><h3>二、ew-solid-press 是什么</h3><p>它的 npm 描述是：</p><blockquote>VitePress-like static documentation framework for Solid.js: markdown content, SSG, local search, component-docs layout and an official ew-solid-ui theme.</blockquote><p>官方文档：<a href="https://link.segmentfault.com/?enc=DpZppKoxR%2FFGSyzCMd2eNw%3D%3D.fAKetg%2FP9qksWMGJkt5cgqtu7YulHF0eWYWsnovwqi%2Bj9nAbMPscfwR9XSm6850LLzVbEaPfZ9Dwtv%2FlZFxakQ%3D%3D" rel="nofollow" target="_blank">https://eveningwater.github.io/ew-solid-ui/ew-solid-press/</a> ；国内访问：<a href="https://link.segmentfault.com/?enc=TNCUy5xwx%2BhanCfJDxgNwg%3D%3D.cvpPokAKn2Y4Mrip2b1cZUEmsbu8uL78yvpR0h2RiVHzT0DkoKWP0%2BN6Htgi82iyD83vrKH%2FGVymOtjZd1aFug%3D%3D" rel="nofollow" target="_blank">https://ew-solid-ui.eveningwater.com/ew-solid-press/</a> 。</p><p>结合仓库里的实际使用，可以确认这些能力：</p><ul><li>约定式内容目录与路由；</li><li>SSG 预渲染（最近一次构建输出 84 个页面）；</li><li>基于 MiniSearch 的本地搜索，中文用 <code>Intl.Segmenter</code> 分词；</li><li><code>locales</code> 多语言；</li><li>导航、侧边栏、右侧目录（outline）、页脚（由主题渲染）；</li><li>markdown-it + Shiki，代码高亮可分别指定亮色 / 暗色主题；</li><li>主题可替换，主题本身可以是独立 npm 包；</li><li><code>DocsPlugin</code> 构建期钩子。</li></ul><p>CLI 只有四个命令：</p><pre><code class="bash">ew-solid-press init       # 创建文档站脚手架
 ew-solid-press dev        # 启动开发服务器
 ew-solid-press build      # 构建静态站点
 ew-solid-press preview    # 预览构建产物</code></pre><p>参数：</p><pre><code class="bash">--theme, -t     # 主题：default | ew-solid-ui（init 使用）
@@ -1242,43 +1522,4 @@ function update() {
     });
 }
 addEventListener('scroll', update, { passive: true });
-update();</code></pre><p>我们做过一页七张图的行程页（1 张全程路线加 6 个站点），用这套调度从头滚到底，没有一张白屏。</p><h2>上线前过一遍</h2><ul><li>手机真机打开，不跳 m.amap.com</li><li>URL 里的中文都编码了</li><li>多图页面从头滚到底，没有白屏</li><li>iframe 带 <code>title</code></li><li>坐标是 GCJ-02</li><li>页面是 HTTPS，宿主没拦 <code>frame-src</code></li></ul><p>页面只放一张地图，把四条参数核对完就能上线；一页多图，把视口调度加上再跑一轮，底图白屏这类问题基本不会再出现。</p>]]></description></item><item>    <title><![CDATA[逆向工程与嵌入式安全：看懂自己的东西，也让别人不那么好看懂 Zw_awa ]]></title>    <link>https://segmentfault.com/a/1190000048457556</link>    <guid>https://segmentfault.com/a/1190000048457556</guid>    <pubDate>2026-12-11 15:04:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>这里讲的是<strong>自己写的固件</strong>：怎么把它看懂、怎么改、怎么让它不那么容易被别人看懂。不涉及别人的设备，也不涉及绕开别人的授权——设备在你自己手上，产物在你自己手里，这套知识才有意义。</p><p>三层内容用的是同一批东西：<strong>地址、段、指令、总线</strong>。前面几篇一直在讲“怎么把东西放进去”，这里反过来看：“东西放进去之后，还剩下多少信息能被认出来。”</p><pre><code class="text">第一层  看懂：反汇编、符号、调试器、总线抓包
-第二层  改：改参数、改逻辑、整份重烧
-第三层  防：提高成本 → 真需要时才有意义的做法 → 物理层</code></pre><h2>逆向工程在做什么</h2><p>一句话：<strong>从产物回到逻辑。</strong> 产物是机器码、常量、参数；逻辑是“它在什么条件下做什么”。中间能走的路有这么几条：</p><table><thead><tr><th>途径</th><th>你能得到什么</th><th>需要什么条件</th></tr></thead><tbody><tr><td>反汇编</td><td>指令序列：比较、跳转、读写哪个地址</td><td>一份产物</td></tr><tr><td>符号与 Map</td><td>函数名、变量名、各段地址</td><td>产物里还有符号（自己的工程几乎都有）</td></tr><tr><td>调试器</td><td>运行时的真实状态：变量值、调用栈、寄存器</td><td>调试口可用</td></tr><tr><td>字符串与常量</td><td>线索：错误码、协议帧头、版本号、路径</td><td>产物里有这些常量</td></tr><tr><td>总线抓包</td><td>设备之间在说什么</td><td>能接到那条线，或者能解析波形</td></tr><tr><td>读回 Flash</td><td>一整份固件</td><td>调试口可用，或者能直接读存储</td></tr></tbody></table><p>先问自己一句：<strong>手上有符号吗？</strong></p><ul><li><strong>有</strong>（自己刚编出来的工程、还带着 Map 和调试信息）：函数名、行号都在，直接看就行。这种情况下做的事和调试很接近，只是不一定有运行时状态可看</li><li><strong>没有</strong>（别人的固件、或者自己把调试信息删干净了之后）：才开始“猜”</li></ul><h2>一份产物里到底躺着什么</h2><p>“逆向”能不能做、有多难，取决于产物里还剩什么。“删掉调试信息”和“只有一个机器码镜像”经常被说成一回事，中间其实隔着一层。按你能拿到的东西分成三档：</p><table><thead><tr><th>你手上是什么</th><th>里面留着什么</th></tr></thead><tbody><tr><td>带调试信息的 ELF/AXF</td><td>代码、常量、初值，加上符号表，加上行号、局部变量名、结构体类型这类调试信息</td></tr><tr><td>去掉调试信息的 ELF/AXF</td><td>代码、常量、初值，加上<strong>普通符号表</strong>（谁叫什么）、段表（段名和地址）——调试信息没了，这些还在</td></tr><tr><td>烧录用的 BIN/HEX</td><td>只有代码、常量、初值这些“内容”。原来的符号表和段表通常不会写进去；HEX 每条记录自带地址，裸 BIN 要靠烧录方另外指定加载地址</td></tr></tbody></table><p><img width="723" height="549" referrerpolicy="no-referrer" src="/img/bVdrtGS" alt="从 ELF 到烧录镜像：内容留下，说明逐步移走" title="从 ELF 到烧录镜像：内容留下，说明逐步移走"/></p><p>拆开看具体是哪些信息：</p><table><thead><tr><th>信息</th><th>在 ELF/AXF 里</th><th>在 BIN/HEX 里</th></tr></thead><tbody><tr><td>机器码、常量、初值</td><td>有</td><td>有</td></tr><tr><td>段名与段的地址</td><td>有（段表）</td><td>没有段表，内容是按约定地址写进去的</td></tr><tr><td>全局符号名</td><td>有（符号表）</td><td>没有</td></tr><tr><td>源文件名与行号、局部变量名与类型</td><td>只有带调试信息的才有（调试段）</td><td>没有</td></tr><tr><td>编译器的版本与命令行</td><td>视工具链而定（注释段一类）</td><td>没有</td></tr></tbody></table><p>所以判据只有一条：<strong>你发出去的是哪一份？</strong> 只发 bin/hex，等于只给了内容和地址；发一个“去掉调试信息”的 ELF，等于把函数名和段布局也一起给了——函数名对定位的帮助，比很多人想象的大。把中间产物一起打包，就等于附了说明书。</p><h2>有符号和没符号，差多少</h2><p>同一段代码，两种情况差别很大：</p><table><thead><tr><th> </th><th>带调试信息的 ELF/AXF</th><th>去掉调试信息的 ELF/AXF</th><th>只有 BIN/HEX</th></tr></thead><tbody><tr><td>函数名（全局符号）</td><td>有</td><td>有（符号表还在）</td><td>没有</td></tr><tr><td>局部变量名</td><td>有</td><td>没有</td><td>没有</td></tr><tr><td>源文件名与行号</td><td>有</td><td>没有</td><td>没有</td></tr><tr><td>类型信息（结构体布局）</td><td>有</td><td>没有</td><td>没有</td></tr><tr><td>段名与段地址</td><td>有</td><td>有（段表还在）</td><td>没有</td></tr></tbody></table><p><strong>没有名字之后，靠的是四条线索：</strong></p><ul><li><strong>字符串常量</strong>：错误提示、协议帧头、版本号、甚至断言里的文件名，全在只读数据里躺着</li><li><strong>地址常量</strong>：<code>0x400108xx</code> 这一串一看就知道在操作哪个外设；访问顺序能还原出初始化流程</li><li><strong>循环与延时</strong>：一长串“减法 + 比较 + 回跳”通常就是软件延时</li><li><strong>调用关系</strong>：谁调谁、谁被中断表指到，能画出大致结构</li></ul><p>由此得到第一条实用结论：<strong>逆向的难度取决于“你丢掉了多少信息”，而不是取决于加密多强。</strong></p><h2>“看懂”的三个层次，先花最便宜的力气</h2><p>同样是看懂，投入差别很大。按便宜到贵排：</p><table><thead><tr><th>层次</th><th>做什么</th><th>能得到什么</th><th>成本</th></tr></thead><tbody><tr><td>看现象</td><td>给它输入、看输出：按键、转动、上电顺序</td><td>功能边界：能做什么、什么条件下做</td><td>最低，只要一台能用的设备</td></tr><tr><td>看数据</td><td>抓总线、看存储、读日志</td><td>通信内容、参数、状态变化规律</td><td>中，要探针或读存储的手段</td></tr><tr><td>看逻辑</td><td>反汇编、单步、对照 Map</td><td>判断条件、阈值、流程细节</td><td>最高，要时间与指令基础</td></tr></tbody></table><p>先看现象和数据，通常已经能回答“它在干什么”；反汇编留给最后那几个“到底什么条件”。</p><h2>反汇编看什么：三个最有信息的入口</h2><p>不用从第一条指令开始读。先找这三个地方：</p><ul><li><strong>中断向量表</strong>：第一项是栈顶，第二项是复位入口。顺着往下看，就能知道这个系统有哪些中断、各自在哪</li><li><strong>外设寄存器地址</strong>：<code>0x4000xxxx</code> 一类常量会告诉你在操作哪个外设</li><li><strong>常量池</strong>：紧跟在代码后面的一小段数据（编译器把用到的常量放在那里，用相对寻址去取）</li></ul><p>先看源码。这段把目标速度限制在上下限之间，<code>int16_t</code> 是有符号 16 位，<code>limit</code> 只取正值：</p><pre><code>    uint16_t Clamp_Speed(int16_t target, int16_t limit)
-    {
-        uint16_t speed;
-        if (target &gt; limit)                  { speed = (uint16_t)limit; }
-        else if (target &lt; (int16_t)(-limit)) { speed = (uint16_t)(-limit); }
-        else                                 { speed = (uint16_t)target; }
-        return speed;
-    }</code></pre><p>用 <code>armclang --target=arm-arm-none-eabi -mcpu=cortex-m3 -std=c99 -O1 -c</code> 编出来，反汇编是这 10 条：</p><pre><code>Clamp_Speed
-  0x00:  424a    RSBS   r2,r1,#0        r2 = -limit（顺带把标志也设了）
-  0x02:  b212    SXTH   r2,r2           r2 取低 16 位，符号扩展成 32 位
-  0x04:  4282    CMP    r2,r0           -limit 和 target 比
-  0x06:  bfd8    IT     LE              下面那一条只在“-limit ≤ target”时执行
-  0x08:  4602    MOVLE  r2,r0           不低于下限：先取 target
-  0x0a:  4288    CMP    r0,r1           target 和 limit 比
-  0x0c:  bfc8    IT     GT              下面那一条只在“target &gt; limit”时执行
-  0x0e:  460a    MOVGT  r2,r1           超过上限：改成 limit
-  0x10:  b290    UXTH   r0,r2           结果截成 16 位
-  0x12:  4770    BX     lr              返回</code></pre><p>三个对应关系：</p><ul><li><strong><code>CMP</code> + <code>IT</code> + <code>MOVxx</code></strong> = 源码里的 <code>if</code>。这里用的是不带后缀的 <code>IT</code>，它只决定紧跟的<strong>一条</strong>指令执不执行；指令集里还有 <code>ITT</code>、<code>ITE</code> 这类带后缀的形式，一条 <code>IT</code> 最多能管到后面四条</li><li><strong>往低地址回跳</strong> = 循环。这段没有循环，所以一条跳转都没看见</li><li><strong><code>LDR ... [pc,#N]</code></strong> = 去常量池取值；<code>STR</code> 到那个地址 = 操作外设寄存器。这段也没有，因为它只碰了寄存器</li></ul><p>三个容易错过的细节：</p><p><img width="723" height="615" referrerpolicy="no-referrer" src="/img/bVdrtGT" alt="同一段限幅：C 按分支写，指令按条件执行" title="同一段限幅：C 按分支写，指令按条件执行" loading="lazy"/></p><ul><li><strong>条件执行会把“跳转”藏起来。</strong> 读的时候先看 <code>IT</code>，再看它后面那一条：条件成立才执行，不成立就当成没这条</li><li><strong><code>SXTH</code> 是“取低 16 位、符号扩展到 32 位”</strong>，不是“扩展成 16 位”。<code>UXTH</code> 则是零扩展：前面按有符号算完，返回一个无符号 16 位结果，最后这一步把高 16 位清掉</li><li><strong>符号名 <code>Clamp_Speed</code> 还能显示出来，是因为你手上这份产物保留了符号表。</strong> 删调试信息和删符号表是两件事</li></ul><p>用 <code>-O0</code> 编同一个函数，你会看到另一副样子：参数先存到栈上、条件用真的 <code>BLE</code>/<code>BGE</code> 跳转、函数变成 0x46 字节。同一段源码，两个样子——<strong>读的是“这一段在干什么”，不是“第几条一定是什么”</strong>。</p><h2>一条“看懂”的路线（示例）</h2><p>拿到一块陌生的板子，按这个顺序走：</p><pre><code class="text">1. 看外观        接口有哪些、丝印写了什么、有没有调试口和跳线
-2. 上电看现象    灯怎么闪、蜂鸣器响不响、按键有没有反应
-3. 接串口        有没有日志输出；有，就先抄下来（波特率挨个试常见几档）
-4. 抓总线        板内通信在说什么：周期、帧头、字段变化
-5. 读产物        能读就搜字符串：版本、错误提示、路径、协议关键字
-6. 反汇编        只看关键几处：中断表、外设地址附近的初始化和判断</code></pre><p>每一步卡住时的处理：</p><ul><li><strong>第 2 步就看不出规律</strong>：换一种输入（长按、连续按、上电时按住），把现象逼出来</li><li><strong>第 3 步没有日志</strong>：可能关了输出，也可能波特率不在常见档；抓线看有没有电平变化</li><li><strong>第 4 步抓不到</strong>：先确认探头接地、电平匹配，再看是不是差分线（那要换探头）</li><li><strong>第 5 步读不出来</strong>：读保护开着——这一步就到头了，换回第 2、4 步靠现象和数据去猜</li><li><strong>第 6 步读不懂</strong>：回到第 3、4 步，把“已知的通信内容”当锚点，去反汇编里找它被谁用</li></ul><p>每一步做完，都能说出一句“我现在知道什么”。说不出来，就是这一步还没做完。</p><h2>调试器能看到什么，比读 Flash 多多少</h2><p>调试器给的是<strong>运行时的真实状态</strong>，这是静态看代码得不到的：</p><table><thead><tr><th>能看到</th><th>有什么用</th></tr></thead><tbody><tr><td>变量的当前值与地址</td><td>和 Map 里的地址对上，就知道哪个变量住哪</td></tr><tr><td>调用栈</td><td>出问题时看清“谁把谁叫过来的”</td></tr><tr><td>寄存器与外设寄存器</td><td>看时序相关的状态：标志有没有置、计数到哪了</td></tr><tr><td>断点与单步</td><td>把并发的东西摊成一条线，一步一步看</td></tr><tr><td>内存窗口</td><td>直接读任意地址：缓冲、栈、Flash 里的常量</td></tr></tbody></table><p>对逆向来说，调试器最大的价值是<strong>把“猜”变成“看”</strong>：不用从反汇编推这个变量是什么，直接把地址放进去看它随什么变。</p><p>同时要意识到：<strong>调试口本身就是一个后门。</strong> 能连上调试器的设备，里面的东西基本上都能被读出来——这一句是后面“防御”那一层的起点。</p><h2>总线抓包：不读固件也能看懂它在说什么</h2><p>有些时候，“看懂”不需要碰固件——<strong>看它和谁说了什么就够了</strong>：</p><table><thead><tr><th>场合</th><th>抓哪条线</th><th>能看到什么</th></tr></thead><tbody><tr><td>板上有几个模块互连</td><td>I2C / SPI</td><td>谁在跟谁说话、寄存器地址、数据变化</td></tr><tr><td>两块板之间</td><td>串口 / CAN</td><td>周期、帧头、字段含义、开机握手的顺序</td></tr><tr><td>接电脑的那一头</td><td>串口</td><td>日志、命令、参数</td></tr></tbody></table><p>做法只有一条：<strong>接上探头、认出电平和速率、从帧头对齐，然后等重复。</strong> 设备往往在循环做同一件事，重复几次之后，字段的边界就自己浮出来了。</p><p>三条经验：</p><ul><li><strong>先找周期</strong>：周期性出现的东西，通常是心跳或状态上报</li><li><strong>再找变化</strong>：改一个输入（按一下按键、转一下轮子），看哪个字段跟着变</li><li><strong>注意开机那一段</strong>：初始化时的通信往往最完整，配置、版本、能力协商都在这几句里</li></ul><p>它的边界也要说清：<strong>加密之后，抓包只能看到“长度和节奏”</strong>，看不到内容；但“谁在什么时候说了多长的一句话”本身也是信息。</p><h2>第二层：改一份固件要动什么</h2><p>改有三档，难度差得很远。</p><table><thead><tr><th>改法</th><th>怎么做</th><th>难度</th></tr></thead><tbody><tr><td>改参数</td><td>找到存在存储里的配置，改数、写回去</td><td>低：不用懂指令</td></tr><tr><td>改逻辑</td><td>改少量指令：把条件跳转改成无条件、把比较改成恒成立</td><td>中：要懂反汇编和地址</td></tr><tr><td>换整份</td><td>自己写一份烧进去</td><td>低（但意义不同：那不是改，是替换）</td></tr></tbody></table><p>改逻辑只有两类动作：</p><ul><li><strong>让一个分支永远不走</strong>（把条件跳转改成空操作，或者改成无条件跳转）</li><li><strong>让一个比较永远成立</strong>（改比较的常量，或者把结果直接写死）</li></ul><p>所以防护的方向不是“让代码看不懂”，而是<strong>让“改一点就不好使”</strong>。</p><h2>改参数：最容易见效的一条路</h2><p>改逻辑之前先试改参数：它不用懂指令，往往直接改变现象。</p><p>参数通常住在三个地方：</p><table><thead><tr><th>住哪</th><th>怎么找</th><th>改法</th></tr></thead><tbody><tr><td>片内 Flash 的配置页</td><td>上一次讲过的那个结构体：身份牌、版本、校验</td><td>用工具或自己的程序重写一页</td></tr><tr><td>外部存储的某个扇区</td><td>地址表里规划好的那一段</td><td>擦一扇区、写回去</td></tr><tr><td>专门的参数区</td><td>有些器件自带</td><td>按它的说明写</td></tr></tbody></table><p>找参数的几个笨办法，效果都不错：</p><ul><li><strong>改一个值、看现象</strong>：把某个可能的字段加一，看速度、限幅、阈值有没有跟着变</li><li><strong>两次比对</strong>：同型号两台设备各读一份，差异处往往就是对每个设备不同的东西（序列号、校准值）</li><li><strong>找特征邻居</strong>：版本号、结构体身份牌这类常量附近的字段，经常就是参数本体</li></ul><p>参数这条路容易见效，是因为它<strong>布局固定</strong>：形状稳定、位置好找。至于改完还能不能用，就看它有没有被校验——所以下一步就是让改动过不了校验。</p><h2>第三层之一：提高成本</h2><p>这一层是今天就能做的四件事，每一件都能把“随手改一下”挡掉。</p><table><thead><tr><th>措施</th><th>挡住什么</th><th>代价</th><th>能不能被绕过</th></tr></thead><tbody><tr><td>打开读保护</td><td>用调试器把固件读出来</td><td>自己以后再想读，要先整片擦除</td><td>可解除保护后把芯片重新用起来，但<strong>原有主 Flash 内容会被擦除</strong>——这不是把固件读出来了</td></tr><tr><td>发布版不带调试信息</td><td>让别人少看到行号和类型</td><td>自己也得另外留一份带调试信息的产物才能查问题</td><td>能，符号表还在、还能靠反汇编</td></tr><tr><td>固件自校验</td><td>改一位就跑不起来</td><td>每次启动多花一点时间</td><td>能，但要连校验一起改</td></tr><tr><td>不把需要保密的密钥写死在公共固件里</td><td>直接从固件里读出来拿走</td><td>需要另想办法（一次性写入存储、外部安全器件、生产时注入）</td><td>降低直接提取秘密的风险；仍取决于密钥存进去之后和用的时候有没有受保护</td></tr></tbody></table><p><strong>读保护</strong>这一条要说清：它挡的是“把固件读出来”，而<strong>解除读保护的代价是整片擦除</strong>——所以它能防“看”，不能防“擦”。对“我就要把它变成砖”这种恶意，任何固件手段都拦不住。</p><p><strong>调试信息</strong>这一条，我用同一份代码编了两次，差别很直观（ARM Compiler 6 / <code>armclang</code>，Cortex-M3，<code>-O1</code>，两次只差 <code>-g</code>；表里的数字是各段大小相加，不是文件在磁盘上的字节数）：</p><table><thead><tr><th> </th><th>不带调试信息</th><th>带调试信息</th></tr></thead><tbody><tr><td>代码</td><td>32 字节</td><td><strong>32 字节（一样）</strong></td></tr><tr><td>只读数据</td><td>16 字节</td><td><strong>16 字节（一样）</strong></td></tr><tr><td>符号表</td><td>1248 字节</td><td><strong>1248 字节（一样）</strong></td></tr><tr><td>调试段</td><td>20 字节</td><td><strong>8820 字节</strong></td></tr><tr><td>所列项目合计</td><td>1316 字节</td><td><strong>10116 字节</strong></td></tr></tbody></table><p>两条结论：</p><ul><li><strong>调试信息不进芯片</strong>：代码段和只读数据段两次编出来一模一样大，进芯片的只有这两段加上初值；带调试的产物交出去，等于交出说明书</li><li><strong>别以为“不带 -g 就干净”</strong>：我这一版两次编出来的产物里都还扫得到源文件的完整路径和函数名（一次 20 条可读字符串，一次 220 条）——换工具链或者换选项，结果可能不一样，但这件事可以自己动手扫一遍。要干净得靠“发出去的那份里没有这些东西”，而不是“编的时候没加 -g”</li></ul><p>顺带一条：<strong>真正烧进 Flash 的 bin/hex 里没有调试段</strong>，所以路径不会跟着进芯片；但<strong>代码里用到的字符串常量会</strong>（版本号、错误提示、被 <code>__FILE__</code> 带进去的路径）。所以发布前搜一遍自己代码里的调试字符串，比事后补救有效。</p><h2>自校验的最小写法</h2><p>“改一位就跑不起来”这件事，实现起来只要几行：</p><pre><code class="c">uint8_t Firmware_Verify(void)
-{
-    uint32_t sum = Firmware_Checksum();      /* 把关键区域算一遍 */
-
-    if (sum != g_stored_checksum)            /* 和存起来的那个数比 */
-    {
-        return 0u;                           /* 不一样：不通过 */
-    }
-
-    return 1u;
-}</code></pre><p>启动时用它，<strong>不通过就不要继续跑</strong>：</p><pre><code class="c">    if (Firmware_Verify() == 0u)
-    {
-        Safe_State();                 /* 进安全状态：停机、报警、只留升级通道 */
-        /* Safe_State() 不能返回：确保不再进入正常业务（具体怎么实现看恢复方案）。
-           如果它会返回，这里要自己补 break / 复位，否则等于什么都没做。 */
-    }</code></pre><p>三个设计上的选择比那几行代码更重要。</p><table><thead><tr><th>选择</th><th>影响</th></tr></thead><tbody><tr><td>校验算哪些区域</td><td>算得越多越安全，也越慢；至少要把代码和关键参数算进去</td></tr><tr><td>校验值存在哪</td><td>校验值本身不用躲，放在同一片 Flash 的镜像尾部也可以；真正要交代清楚的是<strong>算的范围</strong>（哪些区算进去）、<strong>校验字段自己怎么处理</strong>（算之前先当它不存在或置成固定值），以及<strong>烧录前有没有把算好的值填进去</strong></td></tr><tr><td>不通过时做什么</td><td><strong>进安全状态</strong>比“直接复位”好：反复复位会掩盖问题，还容易被判定成“坏了”</td></tr></tbody></table><p>还有一条规律：<strong>自校验挡的是“随手改”，不是“会改的人”。</strong> 会改的人把程序、校验值、校验逻辑一起改，换一页存并没有多设一道门槛——他面对的是同一份可改的固件。</p><p>所以这一节的东西，一句话定位：</p><blockquote><strong>普通校验主要用来发现意外损坏（传输、掉电、烧录出错），顺带抬高随手修改的成本；要防恶意篡改，得靠签名验证，并且把执行验证的那段代码和信任依据一起保护住。</strong></blockquote><h2>读保护不是唯一的一道门</h2><p>把“能进设备”的地方都列出来，才知道自己关了几扇：</p><table><thead><tr><th>入口</th><th>它本来干什么</th><th>没关好会怎样</th></tr></thead><tbody><tr><td>调试口</td><td>下载、单步、看内存</td><td>固件直接读出来，还能改</td></tr><tr><td>系统自带的下载程序</td><td>串口/USB 烧录</td><td>有些能把整片擦掉，或者绕过应用层</td></tr><tr><td>升级通道（OTA / 串口升级）</td><td>换固件</td><td>没验签就什么都收，等于把门开着</td></tr><tr><td>未使用的引脚与外设</td><td>预留</td><td>接上探头能读出信息，或者能触发某些状态</td></tr><tr><td>调试用的串口输出</td><td>看日志</td><td>内部状态、错误码、参数全在明处</td></tr><tr><td>测试用的跳线或按钮</td><td>进工厂模式、强制升级</td><td>留着就是留了一扇小门</td></tr></tbody></table><p>一条实用判据：<strong>“生产版本”和“调试版本”要能区分开。</strong> 调试版留全信息、留调试口；生产版该关的关、该删的删。混在一起的常见后果是——发出去的那一份，正好是带调试口、能打印内部状态的那一份。</p><h2>第三层之二：真需要时才有意义的做法</h2><p>如果设备真的值钱，下面这些才排得上用场。它们都比上一层贵、复杂，也都先要回答一个问题：<strong>我在防谁。</strong></p><table><thead><tr><th>做法</th><th>解决什么</th><th>前提</th></tr></thead><tbody><tr><td>固件签名 + 启动时验签</td><td>确认这份固件来自可信的签发者、内容没被改过</td><td>私钥由签发者保管；<strong>设备里的验签公钥可以公开，但必须防止被未经授权地替换</strong>——能换掉公钥，攻击者就可以换成自己的公钥、用自己的私钥签名</td></tr><tr><td>安全启动链</td><td>从第一段代码开始，每一段都验下一段</td><td>信任根（最初那一段）必须真的不可改</td></tr><tr><td>每台设备一个密钥</td><td>一台设备被拆，不影响其他设备</td><td>生产时逐台写入，不能放在公共固件里</td></tr><tr><td>防回滚</td><td>别人把设备刷回有漏洞的旧版本</td><td>光比版本号不够：还要把“允许的最低版本”或一个单调递增的计数器一起保护起来，否则连它一起往回改</td></tr><tr><td>通信加密</td><td>线上的内容不被人直接看懂</td><td>加密本身不防改；要防改得用认证加密（AEAD）；防重放还得在协议里加随机数或计数器</td></tr></tbody></table><p><img width="723" height="574" referrerpolicy="no-referrer" src="/img/bVdrtGU" alt="启动验签：私钥负责签发，设备只信受保护的公钥" title="启动验签：私钥负责签发，设备只信受保护的公钥" loading="lazy"/></p><p>判断“要不要做这些”，看三个问题：</p><ul><li><strong>固件被抄走，损失是什么？</strong> 只是抄个功能，还是要连带密钥、协议、客户数据</li><li><strong>设备在谁手上？</strong> 在客户机房、在野外、还是在对手实验室里</li><li><strong>出问题之后能不能升级？</strong> 能远程升级，就还有补救机会；不能，第一次就要做对</li></ul><h2>第三层之三：物理层（概念级）</h2><p>再往下是“把设备拿在手里”的那一层，这里只说有这些手段，不展开。</p><table><thead><tr><th>手段</th><th>大概是什么</th></tr></thead><tbody><tr><td>直接读存储</td><td>把 Flash 焊下来读，或者在板子上引线探测</td></tr><tr><td>调试口未关</td><td>板上留了调试口，等于留了大门</td></tr><tr><td>故障注入</td><td>用电压或时钟的毛刺让某次校验“跳过”</td></tr><tr><td>侧信道</td><td>从功耗、电磁辐射里推测正在算什么</td></tr></tbody></table><p>它们的共同点是：<strong>需要设备、需要时间、需要一定的水平。</strong> 所以安全的目标不是“绝对防住”，而是：</p><blockquote><strong>把攻破的成本，提高到对方觉得不划算。</strong></blockquote><p>这句话是所有防护措施的总判据：不谈成本谈措施，很容易做出“很复杂但没用”的东西。</p><h2>一个更现实的场景：别人拿到你的板子</h2><p>不是所有“被别人拿到”都是恶意。更常见的三种情况，防护的目的完全不同：</p><table><thead><tr><th>场景</th><th>对方想干什么</th><th>该防的是什么</th></tr></thead><tbody><tr><td>客户手上坏了，要修</td><td>恢复使用</td><td>别把维修通道也一起锁死；留一条官方的升级/复位路径</td></tr><tr><td>同行买一台回去看</td><td>学做法、抄功能</td><td>提高看懂的成本（去调试信息、读保护、符号表）；签名不在这条里——它不隐藏代码，只保证“不是你的版本装不进去”</td></tr><tr><td>有人想改机、白用</td><td>绕开限制</td><td>自校验、签名、把关键判断放到更难碰的地方</td></tr></tbody></table><p>第一条最容易被忽略：<strong>把门锁死之前，先给自己留一把钥匙。</strong> 读保护一开、调试口一关，你自己以后要读回固件，也要付出整片擦除的代价。所以量产前一定要留一份带调试信息的归档，版本对上、能重烧回去。</p><h2>四个能看出区别的实验</h2><p><strong>实验一：把一个函数反汇编出来读。</strong><br/>写一个六行的函数（比较、限制范围、返回结果），编出来之后反汇编；上面那段 <code>Clamp_Speed</code> 就是现成的。<br/><strong>要看的是</strong>：<code>if</code> 变成了 <code>CMP</code> 加条件执行（或条件跳转）；顺带看一眼返回前那一条 <code>UXTH</code>——类型转换在机器码里就是这么落地的。<strong>读通这一段，后面看别人的产物就有底了。</strong> 在别的函数里如果看到 <code>LDR rX,[pc,#N]</code>，先找紧跟在代码之后的那段常量池——被取的值在那里，不在指令里。</p><p><strong>实验二：把调试器和 Map 对上。</strong><br/>在调试器里找一个全局变量，记下它的地址；去 Map 里搜同一个变量。<br/><strong>要看的是</strong>：两边地址一致。<strong>这一步把“符号”和“运行时”连起来了</strong>——知道地址，就能在内存窗口里看它什么时候被改。如果两边对不上，先确认用的是不是同一次编译的产物。</p><p><strong>实验三：读保护开与关（限本文这颗 STM32F103，按 PM0075 的说法）。</strong><br/>一块板子上打开读保护，用调试器试着读 Flash；再解锁它。<br/><strong>要看的是</strong>：开着的时候读不出来；解锁那一步会<strong>整片擦除</strong>（这不是工具的额外动作，是规范规定的）。<strong>做之前先确认板子里没有你要留的东西。</strong> 如果调试器在开着保护时反而“能连上但读不出”，那说明口是通的、保护在生效，和“完全连不上”是两件事。<strong>这条解锁行为别推广到别的系列、也别推广到更严格的保护等级上去</strong>——别的芯片可能是一次性烧死，那就真没有回头路。</p><p><strong>实验四：给固件加一段自校验。</strong><br/>先编一版“不校验”的：改动 Flash 里的一个字节，看它照跑；再加一段启动校验，重新烧，改同一个字节。<br/><strong>要看的是</strong>：加了校验之后，改一位就拒绝启动（或者回到安全状态）。<strong>这就是“防随手改”的最小实现</strong>，也是理解“为什么校验范围要算全”的入口。如果加了校验还照样跑起来，先按顺序查三件事：算的范围里包不包含你改的那个字节；校验字段自己有没有被排除在计算之外；烧进芯片的那一份里校验值到底填没填进去。</p><h2>发布前的一张检查表</h2><p>把前面几层压成一张能照着做的表。</p><table><thead><tr><th>检查什么</th><th>怎么看</th><th>不合格会怎样</th></tr></thead><tbody><tr><td>发出去的是哪一份</td><td>确认给对方的是 bin/hex，而不是带调试信息的可执行文件</td><td>符号、行号、源文件路径一起给出去</td></tr><tr><td>调试字符串</td><td>在自己的产物里搜一遍版本号、路径、错误提示</td><td>内部信息摆在明处</td></tr><tr><td>硬编码的秘密</td><td>搜一遍口令、密钥、服务器地址</td><td>读出来就能用</td></tr><tr><td>自校验</td><td>改一位看能不能启动</td><td>随便改一个字就跑</td></tr><tr><td>读保护 / 调试口</td><td>按器件说明设置，并实际试一次读回</td><td>调试口敞着</td></tr><tr><td>升级通道</td><td>有没有验签、有没有防回滚</td><td>谁都能刷一份进去</td></tr><tr><td>自己的调试版</td><td>单独留一份，标注清楚</td><td>以后自己查问题手上没工具</td></tr></tbody></table><p>这张表里最容易被跳过的是<strong>第六行</strong>：升级通道有和没有，是两个世界——没有它，出问题只能召回；有它但要是不验签，等于把门留给了别人。</p><h2>防到什么程度算够</h2><p>把“对手”和“目标”摆在一起，答案就出来了。</p><table><thead><tr><th>对手</th><th>他能做什么</th><th>该做的</th></tr></thead><tbody><tr><td>随手拿走的人</td><td>插上调试器读一下</td><td>读保护、别留调试信息、别写死密钥</td></tr><tr><td>会拆会读的人</td><td>焊线、读存储、反汇编、改几个字节</td><td>加自校验、签名、逐台密钥</td></tr><tr><td>有设备有时间的人</td><td>故障注入、侧信道、反复试验</td><td>安全启动、防回滚、把关键判断放到更难碰的地方</td></tr></tbody></table><p>三种对手对应三种投入。<strong>对第一种做足，能挡掉绝大多数“顺手牵羊”；对第三种，通常只有把成本抬高的意义。</strong></p><h2>三层速查</h2><table><thead><tr><th>你想做的</th><th>主要靠什么</th><th>先确认</th></tr></thead><tbody><tr><td>看懂自己的固件</td><td>Map + 调试器 + 反汇编</td><td>手上有没有带调试信息的那一份</td></tr><tr><td>看懂别人的板子</td><td>看现象 + 抓总线 + 搜字符串</td><td>能不能读到存储、调试口通不通</td></tr><tr><td>改一个参数</td><td>找到它、改它、让它过校验</td><td>参数存在哪、有没有自校验</td></tr><tr><td>改一处逻辑</td><td>反汇编定位、改指令</td><td>改完会不会被校验拦住</td></tr><tr><td>让它不那么好被看懂</td><td>读保护、去调试信息、自校验、别写死密钥</td><td>自己在防谁、给自己留没留后路</td></tr><tr><td>发布前自查</td><td>那张检查表</td><td>发出去的是 bin/hex 还是带调试信息的产物</td></tr></tbody></table><h2>边界</h2><ul><li>具体芯片的读保护等级、调试口怎么关、一次性写入区怎么用，都是器件相关的事，以手上那份手册为准</li><li>密钥怎么生成、怎么保管、生产时怎么逐台注入，属于生产流程，不属于固件本身</li><li>协议加密用什么算法、用什么库，属于那一层的内容；这里只到“要不要加密、加密解决什么问题”</li><li>这里讲的所有手法，对象都是自己手上的设备和自己的产物</li><li>说“防住了”之前，先按那张检查表实际试一次：<strong>没有实测过的防护，等于没有防护</strong></li></ul><h2>回到小车</h2><p>这辆小车大概率不需要防。</p><ul><li><strong>没有商业价值</strong>：一份循迹车的固件，抄走也不值多少钱</li><li><strong>没有密钥</strong>：车上的通信、参数都不敏感</li><li><strong>抄走也不影响你</strong>：它不联网、不上报、不接别人的设备</li></ul><p>但有三件事顺手做了，代价几乎为零：</p><ul><li><strong>发布版不带调试信息</strong>：你自己留着带调试的那一份，给别人的那份干净一点</li><li><strong>别把密码写死在固件里</strong>：以后要连 Wi-Fi、连平台的时候，这一条会救你一次</li><li><strong>加一段启动自校验</strong>：它防不了高手，但能防“自己改了一半忘了改回去”——这个场景比恶意攻击常见得多</li></ul><p>而“看懂”这一层，现在就有用：<strong>调试器加 Map 加反汇编</strong>，是查那些“代码明明没错却跑不起来”的问题时最实在的三件工具。逆向工程在自己工程上的名字，叫<strong>排查</strong>。</p><p>还有三件事和这辆车有关。</p><ul><li><strong>调试口先别急着关</strong>：调车的时候它就是命根子；等真做成产品再按前面那张检查表处理</li><li><strong>留一份能重烧回去的归档</strong>：源码、带调试信息的产物、参数默认值，放一起编上号；车调乱了能一键回去，比什么都省事</li><li><strong>“能不能被看懂”这件事，反过来对你也有用</strong>：哪天接手别人的板子，<code>Map</code>、调试器、反汇编这三件东西能让你少猜很多</li></ul><h2>最后橘猫说</h2><p>把三层放在一起看，关系就是：<strong>产物里剩下多少信息，就决定别人能看懂多少；能看懂多少，就决定能改多少；能改多少，就决定要不要防、防到哪一层。</strong> 而防御这件事最容易被做歪的地方，是“把措施堆得很多，却没问过自己在防谁”——读保护防的是“看”，自校验防的是“改”，密钥管理防的是“抄”，三者不能互相代替。最后记住那句判据：安全不是绝对防住，是把攻破的成本抬到不划算。而对你手上这辆小车，“不划算”这三个字来得比想象中早。</p><h2>最后蜘蛛说</h2><p>偷我一个大学生的代码？真的假的？</p>]]></description></item>  </channel></rss>
+update();</code></pre><p>我们做过一页七张图的行程页（1 张全程路线加 6 个站点），用这套调度从头滚到底，没有一张白屏。</p><h2>上线前过一遍</h2><ul><li>手机真机打开，不跳 m.amap.com</li><li>URL 里的中文都编码了</li><li>多图页面从头滚到底，没有白屏</li><li>iframe 带 <code>title</code></li><li>坐标是 GCJ-02</li><li>页面是 HTTPS，宿主没拦 <code>frame-src</code></li></ul><p>页面只放一张地图，把四条参数核对完就能上线；一页多图，把视口调度加上再跑一轮，底图白屏这类问题基本不会再出现。</p>]]></description></item>  </channel></rss>
