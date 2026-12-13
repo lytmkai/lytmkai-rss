@@ -1,4 +1,169 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[天合储能斩获2026 EESA星光奖两项重磅荣誉]]></title>    <link>https://www.elecfans.com/d/9032996.html</link>    <guid>https://www.elecfans.com/d/9032996.html</guid>    <pubDate>2026-12-11 16:32:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[踩坑笔记：Altera Stratix第一代FPGA 硬件设计全指南（从架构到时序全捋顺）]]></title>    <link>https://www.elecfans.com/d/9032990.html</link>    <guid>https://www.elecfans.com/d/9032990.html</guid>    <pubDate>2026-12-11 16:30:00</pubDate>    <description><![CDATA[<input type="hidden" id="annex0_9032990" value="http://file.elecfans.com/web2/M00/77/50/pYYBAGNhwLaAQRCKADl5yBYhQ74819.pdf"/><h1>踩坑笔记：<a href="https://www.elecfans.com/tags/altera/" target="_blank"><u>Altera</u></a> Stra<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>x第一代<a href="https://bbs.elecfans.com/zhuti_fpga_1.html" target="_blank"><u>FPGA</u></a> 硬件设计全指南（从架构到时序全捋顺）</h1>
+<p>最近在搞一个工业老设备的重构项目，用的还是Altera 2006年发布的第一代Stratix，这货虽然老，但工业领域存量极大，替换成本高到离谱，只能硬啃上千页的官方手册。整理了硬件设计最关心的核心内容，不用再去翻厚得像砖的handbook了。</p><p>文件下载：<a href="javascript:;" data-annex="annex0_9032990" target="_blank">EP1S20F780I6N.pdf</a></p>
+<hr/>
+<h2>一、先唠唠Stratix第一代是什么水平</h2>
+<p>当年的Altera旗舰级FPGA，0.13um全铜工艺，1.5V内核，参数放到现在工业场景也完全够用：</p>
+<ul>
+<li>逻辑资源从1万LE（EP1S10）到7.9万LE（EP1S80）</li>
+<li>内置TriMatrix三级存储，最大总<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>RAM</u></a> 7.5Mbit</li>
+<li>最多22个<a href="https://m.hqchip.com/app/1378" target="_blank"><u>DSP</u></a>块，支持176个9x9乘法器，做<a href="https://www.hqchip.com/app/1381" target="_blank"><u>数字信号</u></a>处理不用堆LE</li>
+<li>最多12个PLL，支持动态重配、<a href="https://www.elecfans.com/tags/时钟/" target="_blank"><u>时钟</u></a>切换、扩频</li>
+<li>IO最多1238个，差分最高840Mbps，支持<a href="https://m.hqchip.com/app/1729" target="_blank"><u>DDR</u></a>、PCI/PCI-X等老工业总线</li>
+<li>支持任意上电顺序、热插拔，工业级温度范围-40~100℃，可靠性拉满</li>
+</ul>
+<p>插一句：编译老Stratix别用太新的<a href="https://www.elecfans.com/tags/quartus/" target="_blank"><u>Quartus</u></a>版本，亲测Quartus II 9.1sp2兼容性最好，新版本容易出奇怪的时序问题。</p>
+<hr/>
+<h2>二、核心架构：做设计前先摸清楚手里的家伙事</h2>
+<h3>1. 逻辑与存储资源：别瞎用浪费资源</h3>
+<table>
+<thead>
+<tr>
+<th>资源类型</th>
+<th>规格</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LE（逻辑单元）</td>
+<td>每个LAB含10个LE，支持算术、逻辑模式</td>
+<td>通用逻辑、状态机、简单运算</td>
+</tr>
+<tr>
+<td>M512 RAM</td>
+<td>32x18bit，共576bit，最高318MHz</td>
+<td>小FIFO、跨时钟域缓冲、小型查找表</td>
+</tr>
+<tr>
+<td>M4K RAM</td>
+<td>128x36bit，共4.6kbit，支持真双口，最高291MHz</td>
+<td>中等大小缓存、通道化数据存储</td>
+</tr>
+<tr>
+<td>M-RAM</td>
+<td>4k x144bit，共512kbit，支持真双口，最高269MHz</td>
+<td>大数据包缓冲、视频/采集帧存储</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>踩过坑：之前为了图省事把一个16x16的小FIFO塞到了M-RAM里，浪费了大半块资源，后面加功能的时候存储不够用，只能重新分区，耽误了一周进度。</p>
+</blockquote>
+<h3>2. DSP块：做<a href="https://www.hqchip.com/app/1072" target="_blank"><u>信号</u></a>处理的神器</h3>
+<p>专门给运算优化的硬核，性能比用LE堆高3倍以上，功耗还低：</p>
+<ul>
+<li>支持9x9、18x18、36x36三种乘法位宽，支持有符号/无符号动态切换</li>
+<li>内置加法链、累加器，直接支持4抽头FIR、乘累加、复数乘法等常用DSP运算</li>
+<li>最高运行频率300MHz，做一般的滤波、FFT、调制解调完全够用
+<blockquote>
+<p>直接调用Quartus的DSP IP就行，别自己手写乘法器，性能差还容易出时序问题。</p>
+</blockquote></li>
+</ul>
+<h3>3. 时钟系统：高速设计最容易踩坑的地方</h3>
+<p>Stratix的时钟资源非常丰富，做高可靠/高速设计一定要用好：</p>
+<ul>
+<li><strong>三种时钟网络</strong>：
+<ul>
+<li>全局时钟（16路）：全器件低skew，高速主时钟必须走这个</li>
+<li>区域时钟（每象限4路）：只给单个象限用，适合局部高速逻辑，减少全局时钟占用</li>
+<li>快速区域时钟：更短的延迟，适合IO<a href="https://m.hqchip.com/app/1787" target="_blank"><u>接口</u></a>类时钟</li>
+</ul></li>
+<li><strong>PLL资源</strong>：最多4个增强型PLL+8个快速PLL
+<ul>
+<li>增强型PLL才支持时钟切换、动态重配、扩频、外部反馈，做冗余时钟、工业级低EMI设计必须用这个</li>
+<li>快速PLL主要给差分IO SERDES提供高速时钟
+<blockquote>
+<p>提醒：增强型PLL支持时钟切换功能，做双时钟冗余的工业设备太香了，主时钟丢了自动切备用，不用外部逻辑搭切换电路。</p>
+</blockquote></li>
+</ul></li>
+</ul>
+<hr/>
+<h2>三、IO设计踩坑指南（画板子前必看）</h2>
+<p>这部分是画<a href="https://www.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>最关心的，几个致命坑列在最前面：</p>
+<blockquote>
+<p>❌ 致命坑1：高速差分IO（LVDS/LVPECL/PCML）<strong>只有左右边的bank（1、2、5、6）支持</strong>，上下bank（3、4、7、8）不能用，别等板子打回来才发现调不通。
+❌ 致命坑2：DDR <a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a>RAM接口的DQS相位偏移电路<strong>只有上下bank有</strong>，要做DDR存储的别把接口放左右bank，否则只能自己写逻辑做相位校准，麻烦死。</p>
+</blockquote>
+<h3>1. IO特性总览</h3>
+<ul>
+<li>支持的IO标准覆盖工业所有常用场景：单端LVTTL/LVCMOS（1.5/1.8/2.5/3.3V）、差分LVDS/LVPECL/3.3V PCML/HyperTransport，还支持PCI/PCI-X 133MHz，老总线无缝适配</li>
+<li>每个bank独立供电，跨电平接口不用额外加电平转换芯片，省BOM成本</li>
+<li>可配置项：驱动强度（2~24mA可调）、压摆率（快慢两档）、总线保持、可<a href="https://bbs.elecfans.com/group_75" target="_blank"><u>编程</u></a>上拉、开漏输出，适配各种接口场景</li>
+</ul>
+<h3>2. 差分IO设计技巧</h3>
+<ul>
+<li>最高速率840Mbps，工业常用的100M/1G<a href="https://www.hqchip.com/app/1720" target="_blank"><u>以太网</u></a>、SPI4.2、Ra<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>pi</u></a>dIO都能支持</li>
+<li>LVDS输入自带片内100Ω±20%差分端接，不用外接端接电阻，省地方还减少了 stub 带来的反射，信号质量比外接电阻好太多，直接在Quartus里打开就行</li>
+<li>差分对走线等长控制在5mil以内就够，PLL出来的差分时钟等长控制更严格一点，最好2mil以内</li>
+</ul>
+<h3>3. 存储接口支持</h3>
+<table>
+<thead>
+<tr>
+<th>存储类型</th>
+<th>最高速率</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DDR SDRAM</td>
+<td>200MHz（400Mbps）</td>
+<td>必须用上下bank，用自带DQS移相电路</td>
+</tr>
+<tr>
+<td>QDRII SRAM</td>
+<td>200MHz</td>
+<td>高速采集场景用</td>
+</tr>
+<tr>
+<td>ZBT SRAM</td>
+<td>200MHz</td>
+<td>网络设备常用</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>做DDR接口的时候DQS和DQ的等长控制在50mil以内就够，Stratix的IO skew控制得不错，不用卡太死。</p>
+</blockquote>
+<hr/>
+<h2>四、配置与调试：量产和调测省时间的技巧</h2>
+<h3>1. 配置方式</h3>
+<p>支持5种配置方式，工业场景推荐两种：</p>
+<ul>
+<li>用EPC系列配置芯片，上电自动加载，最简单可靠，量产首选</li>
+<li>远程更新：配合EPC16等增强型配置芯片，支持远程升级，不用拆机接下载器，现场维护省大功夫</li>
+<li>还支持JTAG配置，调试阶段用很方便</li>
+</ul>
+<h3>2. 调试必备功能</h3>
+<ul>
+<li><strong>SignalTap II<a href="https://www.elecfans.com/soft/data/21-22/" target="_blank"><u>嵌入式</u></a>逻辑分析仪</strong>：FineLine BGA封装根本飞不了线，这个功能救大命，直接通过JTAG抓内部任意信号，深度最多可以设到几十k，调逻辑、接口太好用了</li>
+<li><strong>片内温度二极管</strong>：两个引脚外接MAX1617之类的温度芯片就能读FPGA结温，不用额外贴NTC，做过热保护、热设计验证很方便</li>
+<li><strong>SEU自动检测</strong>：高海拔、强辐射场景用，自动检测配置RAM的软错误，出错可以自动触发重配，可靠性拉满</li>
+</ul>
+<hr/>
+<h2>五、时序与<a href="https://www.hqchip.com/app.html" target="_blank"><u>电源</u></a>设计注意点</h2>
+<h3>1. 电源设计</h3>
+<ul>
+<li>内核电压固定1.5V，IO电压每个bank独立可选1.5/1.8/2.5/3.3V</li>
+<li>上电电流峰值最高3A（EP1S80），电源设计至少留30%余量，别做刚够的，上电瞬间拉死会怀疑人生</li>
+<li>内核电源的纹波控制在50mV以内，PLL对电源纹波很敏感，纹波太大容易出杂散抖动</li>
+</ul>
+<h3>2. 时序参数参考</h3>
+<ul>
+<li>普通单端IO最高400MHz，差分最高840Mbps</li>
+<li>IO输出skew同一个bank以内最大500ps，跨bank最大1ns，时序约束的时候留够余量就行，Quartus的时序模型已经很准了，不用自己额外加余量</li>
+<li>PLL的输出jit<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>r典型值100ps以内，做高速接口完全够用</li>
+</ul>
+<hr/>
+<h2>最后：我踩过的那些坑总结</h2>
+<ol>
+<li>一开始把LVDS接口放了上下bank，最后只能飞线到左右bank，丑到爆炸还容易出问题</li>
+<li>时钟约束没选全局时钟，用了普通走线导致skew过大，100MHz的接口时序都过不了，改约束重编译就好，白调了3天信号质量</li>
+<li>电源只做了2A的容量，上电瞬间直接拉掉，后来换了3A的<a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>DC才好</li>
+<li>忘了开LVDS片内端接，外接了120Ω的<a href="https://m.hqchip.com/app/485" target="_blank"><u>电阻</u></a>，导致信号幅度不够，改电阻值耽误了一周</li>
+</ol>
+<p>你们用Stratix的时候还踩过什么奇葩坑？评论区聊聊避避坑。</p>]]></description></item><item>    <title><![CDATA[天合储能斩获2026 EESA星光奖两项重磅荣誉]]></title>    <link>https://www.elecfans.com/d/9032996.html</link>    <guid>https://www.elecfans.com/d/9032996.html</guid>    <pubDate>2026-12-11 16:32:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
 	12月8日，2026EESA储能峰会（上海）在浦东嘉里大酒店举行。在这场汇聚全球储能行业目光的年度盛会上，星光奖颁奖典礼如约而至——天合储能一举斩获“2026年度最佳储能系统集成商奖”与“2026年度储能行业出海领军企业奖”两项重磅荣誉。在当前储能行业从产能扩张转向价值深耕的节点上，这两个奖项，一个是行业对天合储能硬实力的<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>，一个是市场给天合储能全球化能力的答卷。</p>
 <p style="text-indent:2em;">
 	从芯出发：</p>
@@ -2044,24 +2209,4 @@ Counterpoint Research数据显示，2026年第二季度，智能手机存储器�
 <p>工程上不建议计量和保护共用一个绕组。共用绕组很难同时兼顾计量小电流精度、故障大电流传变两项指标，规范优先推荐独立绕组分开供给。受柜体空间、成本限制必须共用时，需要同时满足计量误差曲线和保护复合误差要求，并且做带实际负荷的试验验证。</p>
 <p>现场实操可以分三步校验。第一步先按装置类别确定最低准确级底线，贸易结算、关口计量从严；保护区分常规故障保护和暂态冲击工况。第二步逐回路核算二次负荷，导线长度、线径、接入设备数量都计入，不能直接套用铭牌额定负荷。第三步试验复核，计量绕组在轻载、额定负荷点测试误差；保护绕组核查饱和特性、准确限值能力。</p>
 <p>常见踩坑点集中在：轻载工况选普通 0.2 而不是 S 级，小电流误差超标；保护 CT 只看准确级，没有核算二次负荷，短路时饱和；PT 计量回路引线过长，压降超标，间接造成计量偏差。准确级搭配二次负荷校核，再结合动热稳定、绝缘水平综合选型，才能兼顾计量准确与保护可靠。</p>
-<p>审核编辑 黄宇</p>]]></description></item><item>    <title><![CDATA[FU6812L在高速吹风机中的应用]]></title>    <link>https://www.elecfans.com/d/9032799.html</link>    <guid>https://www.elecfans.com/d/9032799.html</guid>    <pubDate>2026-12-11 15:47:00</pubDate>    <description><![CDATA[<p>高速吹风机凭借高转速、大风量、低噪音、快速干发的优势，已经成为个护家电的主流方向。<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机控制</u></a>是高速吹风机的核心，峰岹 FU6812L作为集成硬件 FOC引擎的专用 <a href="https://www.elecfans.com/tags/bldc/" target="_blank"><u>BLDC</u></a>控制 <a href="https://www.hqchip.com/app/1379" target="_blank"><u>MCU</u></a>，在大量高速吹风机方案中得到广泛落地，是国产高速风筒经典主控之一。</p>
-<p><strong>一、器件基础特性</strong></p>
-<p>FU6812L为 LQFP‑48封装，内置硬件 FOC运算引擎，不需要依靠软件循环大量计算三角函数，支持无感磁场定向控制，适配十几万转高速<a href="https://bbs.elecfans.com/group_1333" target="_blank"><u>无刷电机</u></a>。芯片自带<a href="https://bbs.elecfans.com/zhuti_dianji_1.html" target="_blank"><u>电机</u></a>控制所需的 <a href="https://www.elecfans.com/tags/adc/" target="_blank"><u>ADC</u></a>、PWM发生器、保护检测模块，集成度高，外围电路简洁，非常适合小家电紧凑化的 <a href="https://m.elecfans.com/v/tag/82/" target="_blank"><u>PCB</u></a>布局。 芯片支持宽电压供电，内置过流、过压、欠压、堵转保护机制，满足手持设备频繁启停、风量档位切换的可靠性要求，同时支持多种调速逻辑，方便实现多档风速、恒温联动。</p>
-<p><strong>二、高速吹风机整体架构</strong></p>
-<p>高速吹风机系统分为：主控驱动单元、高速无刷电机、发热丝、温度检测、人机按键 / <a href="https://m.hqchip.com/app/1721" target="_blank"><u>LED</u></a>指示。 FU6812L作为电机控制核心，接收按键或者 MCU通讯下发的风速指令，通过无感 FOC<a href="https://m.elecfans.com/v/tag/2562/" target="_blank"><u>算法</u></a>驱动三相逆变桥，带动高速无刷电机；同时配合温度采样电路，和发热丝控制联动，实现风温闭环，防止高温灼伤。 链路示意：按键 /档位输入 → FU6812L（FOC运算）→三相功率驱动 →高速 BLDC电机；同步采集母线电压、相<a href="https://www.elecfans.com/tags/电流/" target="_blank"><u>电流</u></a>、风温，完成保护闭环。</p>
-<p><strong>三、适配高速吹风机的核心优势</strong></p>
-<p><strong>硬件 FOC，支撑超高转速平稳运行</strong> 高速吹风机电机转速普遍可达 10万转以上，传统方波驱动噪音大、震动明显。FU6812L硬件 FOC可以快速完成角度估算与矢量运算，无感平稳启动，电机运行抖动小、声学表现更好，提升使用体验。</p>
-<p><strong>无感控制，降低机械成本</strong> 采用无感 FOC，不需要霍尔<a href="https://m.elecfans.com/v/tag/117/" target="_blank"><u>传感器</u></a>。省去霍尔元件、布线、固定结构，减少物料成本，同时规避霍尔高温失效、装配偏差带来的故障，适合高速电机的批量生产。</p>
-<p><strong>集成度高，BOM精简</strong> 作为电机专用<a href="https://m.hqchip.com/app/1730" target="_blank"><u>控制芯片</u></a>，FU6812L把电机控制相关外设集中在单颗芯片，外围只需要搭配功率器件、采样<a href="https://www.hqchip.com/app/485" target="_blank"><u>电阻</u></a>、少量阻容，PCB面积更小，适配吹风机手柄狭小的内部空间，方便产品小型化设计。</p>
-<p><strong>丰富保护，适配手持消费场景</strong> 手持设备存在进风口堵塞、异物吸入、电机堵转、电压波动等风险。芯片自带电流、电压、温度保护，堵转时快速降功率或者停机，避免电机烧毁，符合家电安全规范。同时支持平滑启停，开机冲击小。</p>
-<p><strong>供应链成熟，性价比突出</strong> 峰岹在 BLDC家电赛道方案积累深厚，FU6812L 参考设计、调试工具、FAE支持完善，量产供货稳定，是国内高速吹风机方案商优先选用的国产主控，有利于控制整机成本。</p>
-<p><strong>四、设计要点</strong></p>
-<p>无感 FOC的启动算法是重点：需要匹配高速电机的反电动势参数，调试启动曲线，保证低温、低电压下也能可靠起转；</p>
-<p>功率回路布局：功率地、<a href="https://m.hqchip.com/app/1072" target="_blank"><u>信号</u></a>地分区，降低开关噪声对<a href="https://www.hqchip.com/app/1179" target="_blank"><u>电流采样</u></a>、角度估算的干扰；</p>
-<p>热联动逻辑：电机风速和发热丝分开管控，优先保证电机可靠运行，避免热风反馈干扰电机控制；</p>
-<p>档位策略：支持多段转速设置，实现柔和风、强风等档位，也可配合恒温算法做动态调速。</p>
-<p><strong>五、适用边界</strong></p>
-<p>FU6812L主打中小功率高速无刷场景，适合常规消费级高速吹风机；面向超高功率、工业级高速风机，需要选用更高规格的控制芯片。它聚焦电机矢量控制，复杂的联网、大屏交互功能一般需要搭配另一颗主控协同。</p>
-<p><strong>总结</strong></p>
-<p>FU6812L依托硬件 FOC无感驱动能力，很好匹配高速吹风机 “高转速、低噪声、低成本、高可靠”的需求，是国产高速吹风机方案中经过大量量产验证的电机控制芯片，为个护家电的国产替代提供成熟的控制方案。</p>
 <p>审核编辑 黄宇</p>]]></description></item>  </channel></rss>
