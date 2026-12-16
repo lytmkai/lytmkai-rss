@@ -1,4 +1,1121 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[群晖NAS RAID6降级并发PostgreSQL事务日志损坏：严禁盲目Rebuild与只读镜像恢复]]></title>    <link>https://segmentfault.com/a/1190000048466415</link>    <guid>https://segmentfault.com/a/1190000048466415</guid>    <pubDate>2026-12-16 12:10:34</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在企业研发环境与生产内网中，多盘位群晖 NAS（Synology DSM）常被用于托管容器化业务、文档系统或 PostgreSQL 业务库。一旦遇到 <strong>RAID6 降级状态下再出现成员盘离线</strong>，并发 <strong>PostgreSQL 15 异常断电/I/O 超时引发 WAL（Write-Ahead Logging）事务日志损坏</strong>，现场的每一分钟处置都直接决定业务数据是否可完整保真救回。</p><h2>一、故障背景：双因子叠加的典型高危场景</h2><p>RAID6 虽具备双盘容错能力，但在多盘位 NAS 长时间连续运行后，往往存在潜伏坏扇区（Pending Sector）或同一批次硬盘老化的共因风险：</p><ul><li>当阵列已有一块盘离线进入降级态（Degraded）时，存储池失去了单盘冗余或已逼近容错阈值；若此时另一块甚至两块盘因供电波动、背板接触不良或媒体坏道掉线，群晖存储管理器通常会直接报存储池损毁或只读锁死；</li><li>同期运行的 PostgreSQL 15 实例因底层块设备突现 <code>I/O Error</code> 或强行掉电，重启尝试加载时常见 <code>PANIC: could not locate a valid checkpoint record</code>、<code>invalid record length</code> 或 <code>WAL segment corrupted</code> 等事务日志校验报错，数据库无法正常拉起。</li></ul><h2>二、为什么此时最忌讳盲目 Rebuild 与强跑 <code>fsck -y</code> / <code>pg_resetwal</code></h2><p>面对存储池异常和数据库报错，以下三类“常规自救操作”在并发故障下属于毁灭性误操作：</p><ol><li><strong>严禁直接点击存储管理器“修复 / 重建存储池（Rebuild）”</strong>：阵列降级期间存在不稳定或掉队盘时，强行 Rebuild 会触发全盘高并发校验读与密集写入。极易把尚能读取的脆弱成员盘拖垮至彻底离线或坏道雪崩，导致重建中途失败并污染原有条带校验关系；</li><li><strong>严禁对底层卷直接运行 <code>fsck -y</code> 或 <code>btrfs check --repair</code></strong>：在 RAID 条带未对齐或成员盘状态不一致时强制修复文件系统元数据，会将错位扇区强行覆写、把业务表空间文件截断或移入 <code>lost+found</code>，破坏 PostgreSQL 数据页（8KB Page）连续性；</li><li><strong>严禁直接执行 <code>pg_resetwal</code> 强行拉起实例</strong>：<code>pg_resetwal</code> 会强行重置事务日志检查点并推进 XID 纪元，直接丢弃尚未刷盘（Checkpoint）的已提交事务页，极易造成主键索引与堆表（Heap）分裂、外键关联断裂甚至账套数据静默错乱。</li></ol><h2>三、现场止损三步法</h2><p>发现上述并发故障时，一线运维应立即按以下顺序止损：</p><ol><li><strong>立即停库与整机关机断电</strong>：第一时间停止 PostgreSQL 服务及上层写请求；若系统已卡死无法正常关机，应果断切断主机电源，避免后台服务或阵列自动巡检继续产生不可逆写入；</li><li><strong>逐盘贴签记录原始盘位序号与 SN 序列号</strong>：拔出硬盘前，用标签纸清晰标明每块盘在 NAS 机身中的原始槽位号（Slot 1~N）及对应硬盘 SN 序列号，切勿混插盘序；</li><li><strong>优先核查只读快照与外部冷备</strong>：梳理事故前是否通过群晖 <code>Snapshot Replication</code> 保留有未受损的只读快照，或存在独立异机 <code>pg_basebackup</code> / <code>pg_dump</code> 冷备，确认可用恢复时间点（RPO）。</li></ol><h2>四、底层只读镜像与离线重建恢复思路</h2><p>无完整可用冷备时，必须严守“先镜像、后分析，原盘零写入”的工程边界：</p><ol><li><strong>逐盘扇区级只读镜像与超时控制</strong>：通过硬件只读桥接或专业只读镜像设备，对全部成员盘逐一制作扇区级完整镜像（针对坏道盘配置短超时与分轮次跳跃读取策略），后续所有分析均在镜像副本上进行，<strong>严禁向原盘写入任何字节</strong>；</li><li><strong>核验 <code>mdadm</code> 元数据时间线与重组条带</strong>：比对各镜像盘上的 Linux <code>mdadm</code> 超级块（Superblock）Event 计数与更新时间，精准识别最早掉队的旧盘与最后离线的新盘，剔除过期脏盘后离线虚拟重组 RAID6 阵列结构及 LVM 逻辑卷；</li><li><strong>副本只读挂载与独立测试实例核验</strong>：在副本上通过 <code>btrfs</code>（含 <code>ro,norecovery</code> 等只读参数）或 <code>ext4</code> 只读挂载提取完整 <code>PGDATA</code> 目录，随后在隔离的独立 PostgreSQL 15 测试实例中分析 <code>pg_wal</code> 与数据页损坏范围，先行核验核心表结构、系统目录及关键业务账套的连续性与可读性，而非盲目直接覆盖生产库。</li></ol><h2>五、交付验证与安全清场</h2><p>在独立测试环境完成库表还原后，需对照业务基准核验核心表记录数、<code>pg_dump</code> 逻辑导出脚本全流程无报错，并由业务方抽样确认关键流水与状态一致后再正式交付。结案验收后，严格参照 <strong>NIST SP 800-88</strong> 介质清理规范对工作盘上的所有临时镜像及中间副本执行彻底擦除清场，确保研发与业务数据全程闭环安全。</p>]]></description></item><item>    <title><![CDATA[多模型接入的可观测性：成功率、首字延迟与错误分布怎么监控 TensorAxis ]]></title>    <link>https://segmentfault.com/a/1190000048466447</link>    <guid>https://segmentfault.com/a/1190000048466447</guid>    <pubDate>2026-12-16 12:09:58</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>多模型接入以后，团队经常问的一句话是「现在系统还好吗」。这个问题的难点在于：一个入口后面挂着好几家模型，故障的样子变了。</p><p>单点接入时，挂了就是报错；多模型时，更常见的是延迟慢慢抬升、某家配额见底、某个模型悄悄换了版本。大盘上可能只体现为「错误率从 0.4% 到 0.7%」，不会有人为这点波动拉警报，直到用户先来投诉。</p><p>把多模型场景下值得盯的信号、告警的设法和落地顺序梳理一遍。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466449" alt="多模型接入：六个必盯信号" title="多模型接入：六个必盯信号"/></p><h2>一、六个信号，各有分工</h2><table><thead><tr><th>信号</th><th>看什么</th><th>为什么不能省</th></tr></thead><tbody><tr><td>成功率</td><td>按模型、按端点拆分</td><td>总成功率会被请求量大的那家掩盖</td></tr><tr><td>延迟</td><td>P95 / P99，另看首字延迟 TTFT</td><td>平均值对长尾不敏感</td></tr><tr><td>错误码</td><td>429 / 5xx / 超时 / 400 分开统计</td><td>不同错误码对应完全不同的处置</td></tr><tr><td>重试率</td><td>发生重试的请求占比</td><td>重试成功不等于上游健康</td></tr><tr><td>流量分布</td><td>各模型的请求占比</td><td>占比突变往往指向某一家异常</td></tr><tr><td>输出质量</td><td>空响应、截断、JSON 解析失败</td><td>返回 200 也可能是坏结果</td></tr></tbody></table><p>几个细节值得展开：</p><ul><li><strong>成功率一定要拆维度</strong>。一个入口聚合了多家模型后，总体 99% 的成功率可能藏着某一家的 90%。</li><li><strong>首字延迟（TTFT）单独看</strong>。流式响应里，用户感受到的是「第一个字等了多久」，它和端到端耗时是两回事。</li><li><strong>重试要从成功率里拆出来</strong>。重试三次成功的请求在报表上是成功，但如果重试率在涨，说明上游在抖。</li><li><strong>模型版本要进标签</strong>。上游升级模型版本后输出变了，没有这个标签，你连归因都做不了。</li></ul><h2>二、告警设计：告警变化，而不是数值</h2><ul><li><strong>看相对基线</strong>：错误率 2% 可能正常，但一个五分钟窗口内从 0.4% 抬到 2% 就值得看一眼。</li><li><strong>分级</strong>：全局成功率骤降、全渠道同时失败，立刻通知；单个模型的延迟上浮，日报汇总即可。</li><li><strong>防疲劳</strong>：连续 N 个窗口满足条件才触发；同类告警按模型合并；发出后留静默期。</li><li><strong>带下钻线索</strong>：告警里直接写清模型、错误码类型、起始时间，减少二次排查。</li></ul><h2>三、最小落地的三个动作</h2><pre><code class="text">1) 请求日志：request_id / model / latency_ms / status / tokens
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>SegmentFault - 最近文章</title>      <link>https://segmentfault.com/blogs/newest</link>      <description>SegmentFault 思否</description>      <generator>python segmentfault.py @Pi20</generator>      <item>    <title><![CDATA[非阻塞网络重试演进实践：从 CompletableFuture、DelayQueue 到虚拟线程与 ]]></title>    <link>https://segmentfault.com/a/1190000048466542</link>    <guid>https://segmentfault.com/a/1190000048466542</guid>    <pubDate>2026-12-16 13:06:00</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>前言</h2><p>在《收敛业务通信代码：统一事件与消息发布 SDK 的设计实践》里，我们浅浅地带过一笔 HTTP 调用的重试，本来打算在那里顺带讨论一下异步重试机制，这篇我们就来详细讲讲：如何实现无阻塞的异步重试，以及重试的时候要考虑些什么、有哪些值得注意的问题。</p><h2>CompletableFuture 前置知识铺垫</h2><p>后面无阻塞的异步重试需要用到 <code>CompletableFuture</code>，这里大致讲一下。<code>CompletableFuture</code> 可以用来对异步任务进行编排，比如有 A、B 两个任务，我们希望它俩并发执行，但又不阻塞当前线程，就可以用 <code>CompletableFuture</code> 来实现，写出如下代码:</p><pre><code class="java"> CompletableFuture.supplyAsync(()-&gt;{return "hello world";}).thenAccept(result-&gt;{
+            System.out.println(result);
+});</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466544" alt="14A-CompletableFuture串行链式编排" title="14A-CompletableFuture串行链式编排"/></p><p><code>CompletableFuture</code> 的典型使用场景在于异步任务的编排，上面的代码能够异步执行，是因为 <code>CompletableFuture</code> 默认挂了一个 <code>ForkJoinPool</code> 线程池。再比如，如果我们希望合并两个异步任务的执行结果，就可以用 <code>CompletableFuture</code> 写出下面这样的代码:</p><pre><code class="java">public record  CompletableFutureOne(int age){};
+
+public record  CompletableFutureTwo(String name){}
+
+CompletableFuture&lt;CompletableFutureOne&gt; stringCompletableFuture1 = CompletableFuture.supplyAsync(() -&gt; {
+    try {
+        TimeUnit.SECONDS.sleep(4);
+    } catch (InterruptedException e) {
+        throw new RuntimeException(e);
+    }
+    return new CompletableFutureOne(24);
+});
+
+CompletableFuture&lt;CompletableFutureTwo&gt; stringCompletableFuture2 = CompletableFuture.supplyAsync(() -&gt; {
+    try {
+        TimeUnit.SECONDS.sleep(3);
+    } catch (InterruptedException e) {
+        throw new RuntimeException(e);
+    }
+    return new CompletableFutureTwo("24");
+});
+stringCompletableFuture1.thenAcceptBothAsync(stringCompletableFuture2,(result1,result2)-&gt;{
+    System.out.println(result1);
+    System.out.println(result2);
+});</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466545" alt="14B-CompletableFuture双路汇聚编排" title="14B-CompletableFuture双路汇聚编排" loading="lazy"/></p><p>如果我们希望任意一个完成再触发后面的阶段，我们可以这么写:</p><pre><code class="java">// 写法1：JDK 21 类型模式匹配
+CompletableFuture.anyOf(stringCompletableFuture1,stringCompletableFuture2).thenAccept(result-&gt;{
+    switch (result){
+        case CompletableFutureOne one -&gt; System.out.println("任务1先完成: " + one.age());
+        case CompletableFutureTwo two -&gt; System.out.println("任务2先完成: " + two.name());
+        default -&gt; throw new IllegalStateException("Unexpected value: " + result);
+    }
+});
+// 写法2：JDK 21 Record 解构模式匹配
+CompletableFuture.anyOf(stringCompletableFuture1,stringCompletableFuture2).thenAccept(result-&gt;{
+    switch (result){
+        case CompletableFutureOne(int age) -&gt;  System.out.println("任务1先完成: " + age);
+        case CompletableFutureTwo(String name) -&gt;  System.out.println("任务2先完成: " + name);
+        default -&gt; throw new IllegalStateException("Unexpected value: " + result);
+    }
+});</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466546" alt="14C-CompletableFuture多路竞速编排" title="14C-CompletableFuture多路竞速编排" loading="lazy"/></p><p>但是如果两个任务都有可能发生异常怎么办，比如我们发起一个HTTP 请求，有可能是404、读超时，那还会进入到thenAccept分支吗？ 我们不妨测试一下：</p><pre><code class="java">CompletableFuture&lt;String&gt; stringCompletableFuture1 = CompletableFuture.supplyAsync(() -&gt; {
+    int i = 1 / 0;
+    return "hello";
+});
+
+CompletableFuture&lt;String&gt; stringCompletableFuture2 = CompletableFuture.supplyAsync(() -&gt; {
+    try {
+        TimeUnit.SECONDS.sleep(4);
+    } catch (InterruptedException e) {
+        throw new RuntimeException(e);
+    }
+    return "world";
+});
+CompletableFuture.anyOf(stringCompletableFuture1,stringCompletableFuture2).thenAccept(result -&gt;{
+    System.out.println(result);
+});
+TimeUnit.SECONDS.sleep(10);</code></pre><p>运行这段代码，你会发现控制台没有任何输出，原因在于 <code>thenAccept</code> 只有在上游任务正常完成时才会触发。这里我们不妨简单看一下源码是怎么处理的。</p><h5>thenAccept代码赏析</h5><pre><code class="java">public CompletableFuture&lt;Void&gt; thenAccept(Consumer&lt;? super T&gt; action) {
+    return uniAcceptStage(null, action);
+}</code></pre><pre><code class="java">private CompletableFuture&lt;Void&gt; uniAcceptStage(Executor e,Consumer&lt;? super T&gt; f) {
+    if (f == null) throw new NullPointerException();
+    Object r;
+    if ((r = result) != null)
+        return uniAcceptNow(r, e, f);
+    CompletableFuture&lt;Void&gt; d = newIncompleteFuture();
+    unipush(new UniAccept&lt;T&gt;(e, d, this, f));
+    return d;
+}</code></pre><p>这里的 <code>result</code> 是 <code>CompletableFuture</code> 的成员变量。代码先做了判断：如果 <code>result</code> 不为空，说明任务已经出结果了，直接走 <code>uniAcceptNow</code> 并返回；如果为空，就构造一个新的 <code>CompletableFuture</code>（<code>newIncompleteFuture()</code> 的逻辑就是 <code>new CompletableFuture()</code>），再通过 <code>unipush</code> 把回调动作压入栈后返回。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466547" alt="15A-uniAcceptStage入口分流" title="15A-uniAcceptStage入口分流" loading="lazy"/></p><p>我们不妨欣赏一下 <code>uniAcceptNow</code> 方法的执行逻辑:</p><pre><code class="java"> static final class AltResult { // See above
+        final Throwable ex;        // null only for NIL
+        AltResult(Throwable x) { this.ex = x; }
+}
+private CompletableFuture&lt;Void&gt; uniAcceptNow(
+    Object r, Executor e, Consumer&lt;? super T&gt; f) {
+    Throwable x;
+    CompletableFuture&lt;Void&gt; d = newIncompleteFuture();
+    if (r instanceof AltResult) {
+        if ((x = ((AltResult)r).ex) != null) {
+            d.result = encodeThrowable(x, r);
+            return d;
+        }
+        r = null;
+    }
+    try {
+        if (e != null) {
+            e.execute(new UniAccept&lt;T&gt;(null, d, this, f));
+        } else {
+            @SuppressWarnings("unchecked") T t = (T) r;
+            f.accept(t);
+            d.result = NIL;
+        }
+    } catch (Throwable ex) {
+        d.result = encodeThrowable(ex);
+    }
+    return d;
+}
+ static Object encodeThrowable(Throwable x, Object r) {
+     if (!(x instanceof CompletionException))
+         x = new CompletionException(x);
+    else if (r instanceof AltResult &amp;&amp; x == ((AltResult)r).ex)
+       return r;
+    return new AltResult(x);
+}</code></pre><p>所以这里的逻辑是：先判断执行结果是不是包装了异常的 <code>AltResult</code>，如果是，就把包装后的异常挂到新阶段 <code>CompletableFuture</code> 的 <code>result</code> 成员变量上直接返回，不会执行我们传入的函数。只有正常完成时，才会走到下面的 <code>f.accept(t)</code> 执行我们传入的回调——从外部视角来看，这个 <code>t</code> 就是上一步异步任务返回的结果。可见 <code>CompletableFuture</code> 内部正是靠 <code>result</code> 这一个成员变量，来维护每个阶段任务的执行结果的。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466548" alt="15B-uniAcceptNow异常跳过机制" title="15B-uniAcceptNow异常跳过机制" loading="lazy"/></p><h4>在CompletableFuture处理异常</h4><p>那说回前面的需求，如果我们想知道哪个任务发生了异常并做处理，该怎么办？可以用 <code>whenComplete</code>——毕竟对一次异步执行的结果建模，无非就是两个维度：一个是正常返回的结果，一个是中途抛出的异常，<code>whenComplete</code> 刚好把这两个参数都交给了我们，所以可以这么写:</p><pre><code class="java">CompletableFuture.anyOf(stringCompletableFuture1, stringCompletableFuture2)
+    .whenComplete((result, ex) -&gt; {
+        if (ex != null) {
+            // 走到这里，说明最快结束的那个任务抛异常了
+            if (stringCompletableFuture1.state() == Future.State.FAILED) {
+                System.out.println("任务1先炸了: " + stringCompletableFuture1.exceptionNow());
+            }
+            if (stringCompletableFuture2.state() == Future.State.FAILED) {
+                System.out.println("任务2先炸了: " + stringCompletableFuture2.exceptionNow());
+            }
+            return;
+        }
+
+        // ex == null，说明最快结束的那个任务正常返回了
+        System.out.println("最快返回的结果: " + result);
+ });</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466549" alt="05-异常传播" title="05-异常传播" loading="lazy"/></p><p>stringCompletableFuture1和stringCompletableFuture2的返回执行结果都是String，这里其实有另外一种写法:</p><pre><code class="java">stringCompletableFuture1.acceptEither(stringCompletableFuture2, result -&gt; {
+    // 正常执行的结果在这里触发
+    System.out.println("最快返回的结果: " + result);
+}).whenComplete((unused, ex) -&gt; {
+    // 注意：whenComplete 无论成功还是异常都会触发，必须先判 ex != null
+    if (ex != null) {
+        List&lt;CompletableFuture&lt;String&gt;&gt; tasks = List.of(stringCompletableFuture1, stringCompletableFuture2);
+        for (int i = 0; i &lt; tasks.size(); i++) {
+            CompletableFuture&lt;String&gt; task = tasks.get(i);
+
+            // 写法1：JDK 8 传统判断（需配合 ex.getCause() 剥掉 CompletionException）
+            if (task.isCompletedExceptionally()) {
+                System.out.println("[JDK 8] 任务" + (i + 1) + "执行异常，原因: " + ex.getCause());
+            }
+
+            // 写法2：JDK 19+ 状态枚举判断（可直接用 exceptionNow() 拿原始异常）
+            if (task.state() == Future.State.FAILED) {
+                System.out.println("[JDK 19+] 任务" + (i + 1) + "执行异常，原因: " + task.exceptionNow());
+            }
+        }
+    }
+});</code></pre><p>这里也可以用exceptionally来写:</p><pre><code class="java">stringCompletableFuture1.acceptEither(stringCompletableFuture2, result -&gt; {
+    // 正常执行的结果在这里触发
+    System.out.println("最快返回的结果: " + result);
+}).exceptionally(ex -&gt; {
+    // exceptionally 仅在异常时触发，无需判空
+        List&lt;CompletableFuture&lt;String&gt;&gt; tasks = List.of(stringCompletableFuture1, stringCompletableFuture2);
+        for (int i = 0; i &lt; tasks.size(); i++) {
+            CompletableFuture&lt;String&gt; task = tasks.get(i);
+
+            // 写法1：JDK 8 传统判断（需配合 ex.getCause() 剥掉 CompletionException）
+            if (task.isCompletedExceptionally()) {
+                System.out.println("[JDK 8] 任务" + (i + 1) + "执行异常，原因: " + ex.getCause());
+            }
+            // 写法2：JDK 19+ 状态枚举判断（可直接用 exceptionNow() 拿原始异常）
+            if (task.state() == Future.State.FAILED) {
+                System.out.println("[JDK 19+] 任务" + (i + 1) + "执行异常，原因: " + task.exceptionNow());
+            }
+        }
+    return null;
+});</code></pre><p><code>exceptionally</code> 的设计初衷是在发生异常时给出一个兜底替代值，把新阶段恢复为正常完成。但问题在于，这里的 <code>acceptEither</code> 本来就没有返回值，在 Java 里无返回值用 <code>void</code> 表示；一旦套进泛型，<code>void</code> 对应的包装类就变成了 <code>Void</code>。可 <code>Void</code> 当初主要是给反射（比如 <code>Method.getReturnType()</code>）设计的，压根没考虑后来的泛型，里面的构造函数被私有化了没办法实例化，所以后面 JDK 引入泛型之后就很尴尬——返回类型是 <code>Void</code> 时，只有 <code>return null</code> 能交差。</p><h4>引出来CompletableFuture 的状态流转</h4><p>上面的代码里面我们可以看到CompletableFuture内部有个state()方法，可以用来返回当前的阶段处于什么状态，CompletableFuture并没有维护一个状态变量，我们可以看到state里面是将里面的成员变量result 转换为state的。</p><pre><code class="java">@Override
+public State state() {
+    Object r = result;
+    if (r == null)
+        return State.RUNNING;
+    if (r != NIL &amp;&amp; r instanceof AltResult alt) {
+        if (alt.ex instanceof CancellationException)
+            return State.CANCELLED;
+        else
+            return State.FAILED;
+    }
+    return State.SUCCESS;
+}</code></pre><p>这看起来就是一个单向状态机：刚开始处于 <code>RUNNING</code> 状态，成功了进入 <code>SUCCESS</code> 状态，失败了进入 <code>FAILED</code> 状态，取消了进入 <code>CANCELLED</code> 状态。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466550" alt="16-CompletableFuture单向状态机" title="16-CompletableFuture单向状态机" loading="lazy"/></p><p>到这里我们已经可以基于 <code>CompletableFuture</code> 来实现一个非阻塞的网络重试组件了：对外先返回一个处于 <code>RUNNING</code> 状态的 <code>CompletableFuture</code>（在拿到最终结果前不能去动它的状态，因为一旦变更状态就会立刻触发下游阶段的操作），内部模仿 RocketMQ 的异步重试思路，准备一个递归调用的重试方法，首次调用失败后进入重试，直到成功或者超过最大重试次数才最终完结这个 <code>Future</code>。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466551" alt="01-单次请求与最终结果" title="01-单次请求与最终结果" loading="lazy"/></p><pre><code class="java">public record MockHttpResponse(Boolean isCallSuccess) {
+};
+
+public static MockHttpResponse sendHttpRequest(String requestJSON) {
+    return new MockHttpResponse(false);
+}
+
+@FunctionalInterface
+public interface SendHttpRequestFunction {
+    MockHttpResponse sendHttpRequest(String requestJSON);
+}
+
+private static final int maxAttempt = 3;
+
+public static CompletableFuture&lt;MockHttpResponse&gt; sendRetryAsyncHttpRequest(String requestJSON, SendHttpRequestFunction requestFunction) {
+    CompletableFuture&lt;MockHttpResponse&gt; mockHttpResponseCompletableFuture = new CompletableFuture&lt;&gt;();
+    // 写重试次数
+    int currentAttempt = 1;
+    CompletableFuture.supplyAsync(() -&gt; requestFunction.sendHttpRequest(requestJSON))
+            .whenComplete((result, ex) -&gt; {
+                if (ex != null || result == null || !Boolean.TRUE.equals(result.isCallSuccess())) {
+                    sendAsync(requestFunction, requestJSON, currentAttempt, mockHttpResponseCompletableFuture);
+                    return;
+                }
+                mockHttpResponseCompletableFuture.complete(result);
+            });
+    return mockHttpResponseCompletableFuture;
+}
+
+public static void sendAsync(SendHttpRequestFunction requestFunction, String requestJSON, int currentAttempt,
+                             CompletableFuture&lt;MockHttpResponse&gt; responseCompletableFuture) {
+    CompletableFuture.supplyAsync(() -&gt; requestFunction.sendHttpRequest(requestJSON))
+            .whenComplete((result, error) -&gt; {
+                if (error != null || result == null || !Boolean.TRUE.equals(result.isCallSuccess())) {
+                    if (currentAttempt &lt; maxAttempt) {
+                        sendAsync(requestFunction, requestJSON, currentAttempt + 1, responseCompletableFuture);
+                        return;
+                    }
+                    if (error != null) {
+                        responseCompletableFuture.completeExceptionally(error);
+                    } else {
+                        responseCompletableFuture.complete(new MockHttpResponse(false));
+                    }
+                    return;
+                }
+                responseCompletableFuture.complete(result);
+            });
+}</code></pre><h2>无阻塞的异步重试</h2><p>上面基于 <code>CompletableFuture</code> 写出的版本是失败后立刻发起重试。那如果我们需要带间隔的延迟重试呢？不妨把任务放进 JDK 内置的延迟队列 <code>DelayQueue</code> 里：首次请求延迟时间设为 0，失败后计算好退避间隔重新入队即可。这算是增强版的无阻塞异步重试，对外交付最终结果本质上还是依赖 <code>CompletableFuture</code>。</p><h3>有间隔的重试</h3><p>任务进入延迟队列后，需要单独起一个线程从队列里取到期任务。但如果让这同一个线程既负责从队列取任务，又亲自去执行 HTTP 请求，一旦某个请求耗时较长卡住了，后面已经到期的任务就全得被拖慢延迟执行。所以我们要把“取任务”和“执行任务”的职责拆开。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466552" alt="06-工作线程与延迟队列" title="06-工作线程与延迟队列" loading="lazy"/></p><p>明确了职责分离之后，我们就可以来划分各个类的职责了：首先有一个负责捞到期任务的调度分派线程，外加一个并发执行重试请求的工作线程池；如果想让重试间隔策略更灵活一点，还可以把“计算退避时间”的职能单独抽离出来，传入当前是第几次重试，返回下一次重试的间隔时间。把这几块拼在一起，整体闭环流程如下所示:</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466553" alt="10-延迟队列重试闭环" title="10-延迟队列重试闭环" loading="lazy"/></p><p>我们先来设计重试策略组件（这里说的“组件”指的是协同完成同一项职责的一个或一组类）。把退避时间计算这个行为用接口抽象出来，传入当前是第几次重试，返回本次应该等待的时长；至于最大重试次数，不应该混在时间计算类里，它属于可配置属性，所以我们专门建一个 <code>RetryConfig</code> 来存放重试策略和最大重试次数。</p><pre><code class="java">public record RetryConfig(RetryPolicy retryPolicy, int maxRetryCounts) {
+}
+
+public interface RetryPolicy {
+    Duration calculateDelay(int retryCount);
+}
+public class ExponentialBackoffPolicy implements RetryPolicy {
+
+    private static final long BASE_SECONDS = 1L;
+    private static final int MAX_SHIFT = 5;
+
+    @Override
+    public Duration calculateDelay(int retryCount) {
+        Assert.isTrue(retryCount &gt; 0, "retryCount 必须大于 0");
+        int shift = Math.min(retryCount - 1, MAX_SHIFT);
+        return Duration.ofSeconds(BASE_SECONDS &lt;&lt; shift);
+    }
+}</code></pre><p>DelayQueue要求入队对象实现Delayed接口:</p><pre><code class="java">@Getter
+public class HttpDelayTask implements Delayed {
+
+    // 这里只是示意
+    private final String request;
+
+    private final int retryCount;
+
+    private final long expireAtNanos;
+
+    private final CompletableFuture&lt;RetryTaskDispatcher.HttpResponse&gt; httpResponseCompletableFuture;
+
+    public HttpDelayTask(String request,
+                         int retryCount,
+                         Duration duration,
+                         CompletableFuture&lt;RetryTaskDispatcher.HttpResponse&gt; httpResponseCompletableFuture) {
+        this.request = request;
+        this.retryCount = retryCount;
+        // 构造时固化“绝对到期时间 = 当前纳秒 + 延迟纳秒”
+        this.expireAtNanos = System.nanoTime() + duration.toNanos();
+        this.httpResponseCompletableFuture = httpResponseCompletableFuture;
+    }
+
+    /**
+     * 告诉 DelayQueue 距离任务到期还剩多久（&lt;= 0 时才允许被 take/poll 取出）。
+     *
+     * 【典型错误写法】：return System.nanoTime() - duration.toNanos();
+     * 错误原因：
+     * 1. 没有固化绝对到期时间 expireAtNanos，随着时间推移 System.nanoTime() 递增，差值不会倒计时归零；
+     * 2. 忽略了入参 unit，未按 DelayQueue 要求的时间单位换算返回。
+     */
+    @Override
+    public long getDelay(TimeUnit unit) {
+        return unit.convert(this.expireAtNanos - System.nanoTime(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * 用于 DelayQueue 内部最小堆排序，越早到期的排在堆顶。
+     * 直接用固定的 expireAtNanos 差值取正负号（Long.signum），既避免连调两次 getDelay() 产生 nanoTime 漂移，
+     * 又能规避 System.nanoTime() 跨 Long.MAX_VALUE 回绕时的直接比大小问题。
+     */
+    @Override
+    public int compareTo(Delayed o) {
+        HttpDelayTask other = (HttpDelayTask) o;
+        return Long.signum(this.expireAtNanos - other.expireAtNanos);
+    }
+}</code></pre><p>接着就是核心的重试调度组件 <code>RetryTaskDispatcher</code>：内部由一个单独的分派线程不断从延迟队列里取到期任务交给线程池，同时配合 <code>stateLock</code> 守住入队与停机清算的并发边界，内部结构如下所示：</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466554" alt="11A-RetryTaskDispatcher运行期主循环" title="11A-RetryTaskDispatcher运行期主循环" loading="lazy"/></p><pre><code class="java">public class RetryTaskDispatcher implements AutoCloseable {
+
+    private final DelayQueue&lt;HttpDelayTask&gt; delayQueue = new DelayQueue&lt;&gt;();
+
+    private final Thread dispatchThread;
+
+    /**
+     * 【典型错误写法】：Executors.newSingleThreadScheduledExecutor()
+     * 错误原因：
+     * 1. 延迟等待已由 DelayQueue 承担，执行器不需要 Scheduled 调度能力；
+     * 2. 不能用单线程执行实际 HTTP 调用，否则某个请求读超时卡住时，后续已到期任务仍会在单线程池队列里排队饥饿。
+     */
+    private final ExecutorService httpExecutor;
+
+    private final RetryConfig retryConfig;
+
+    /**
+     * 保护 running 状态切换与 delayQueue 入队/停机清空的原子临界区，消除 addTask() 与 close() 的并发竞态。
+     * 注意：分派线程阻塞在 delayQueue.take() 时不持有此锁，不影响正常调度吞吐。
+     */
+    private final ReentrantLock stateLock = new ReentrantLock();
+
+    private volatile boolean running = true;
+
+    public RetryTaskDispatcher() {
+        this.retryConfig = new RetryConfig(new ExponentialBackoffPolicy(), 3);
+        AtomicInteger workerIdx = new AtomicInteger(1);
+        this.httpExecutor = new ThreadPoolExecutor(
+                4,
+                16,
+                60L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue&lt;&gt;(1024),
+                r -&gt; new Thread(r, "retry-http-worker-" + workerIdx.getAndIncrement())
+        );
+        this.dispatchThread = new Thread(this::dispatch, "retry-task-dispatcher");
+        this.dispatchThread.start();
+    }
+
+    private void dispatch() {
+        // 将 try-catch 提至 while 外层：delayQueue.take() 本身会响应中断抛出 InterruptedException 直接跳出循环，
+        // 无需写成 while (running &amp;&amp; !Thread.currentThread().isInterrupted()) 再在循环内 catch + break。
+        try {
+            while (running) {
+                HttpDelayTask httpDelayTask = delayQueue.take();
+                CompletableFuture&lt;HttpResponse&gt; resultFuture = httpDelayTask.getHttpResponseCompletableFuture();
+                try {
+                    // 【不好的写法】：CompletableFuture.supplyAsync(..., httpExecutor).whenComplete((response, ex) -&gt; { ... })
+                    //   原因：
+                    //   1. 多套了一层无人消费返回值的中间 CompletableFuture，且异常会被自动包装成 CompletionException 需要手动剥壳；
+                    //   2. 若 whenComplete 回调内部（例如 calculateDelay 计算退避时间）自身抛出异常，该异常只会挂在无人持有的派生 Future 
+                    // 上被静默吞掉，
+                    //   外部调用方持有的 resultFuture 永远收不到通知而永久挂死。
+                    // 【好的写法】：直接用 httpExecutor.execute 提交任务，直接拿到原始异常；并对重试调度逻辑自身做异常闭环，
+                    //   确保任何异常路径下 resultFuture 都 100% 会被显式完结，绝不悬空。
+                    httpExecutor.execute(() -&gt; {
+                        try {
+                            HttpResponse response = sendHttpRequest(httpDelayTask.getRequest());
+                            resultFuture.complete(response);
+                        } catch (Exception requestEx) {
+                            try {
+                                int nextRetry = httpDelayTask.getRetryCount() + 1;
+                                if (!running || nextRetry &gt; retryConfig.maxRetryCounts()) {
+                                    resultFuture.completeExceptionally(requestEx);
+                                    return;
+                                }
+                                Duration nextDelay = retryConfig.retryPolicy().calculateDelay(nextRetry);
+                                addTask(new HttpDelayTask(httpDelayTask.getRequest(), nextRetry, nextDelay, resultFuture));
+                            } catch (Throwable scheduleEx) {
+                                // 重试调度自身异常时保留原请求异常并完结 resultFuture，防止调用方无限等待
+                                scheduleEx.addSuppressed(requestEx);
+                                resultFuture.completeExceptionally(scheduleEx);
+                            }
+                        } catch (Throwable fatalError) {
+                            // Error（如 OOM）不进入重试，先完结 resultFuture 避免调用方死等，再原样向上抛出暴露问题
+                            resultFuture.completeExceptionally(fatalError);
+                            throw fatalError;
+                        }
+                    });
+                } catch (RejectedExecutionException rejectedEx) {
+                    // 线程池满或停机拒绝提交时，必须显式异常完结 Future，防止外部调用方无限等待
+                    resultFuture.completeExceptionally(rejectedEx);
+                }
+            }
+        } catch (InterruptedException e) {
+            // 【典型错误写法】：throw new RuntimeException(e);（尤其配合 executor.submit 时异常还会被未消费的 FutureTask 静默吞掉）
+            // 收到 close() 发来的停机中断信号，恢复中断标志后干净退出分派线程即可
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public void addTask(HttpDelayTask httpDelayTask) {
+        // 【不好的写法 1】：不加锁直接 if (!running) return; delayQueue.offer(task);
+        //   原因：volatile 只保可见性不保原子性。若线程 A 刚判完 running == true，线程 B 就执行完 close() 清空队列并退出分派线程，
+        //   随后线程 A 再 offer 入队，该任务将永远无人消费，关联的 resultFuture 永久挂死。
+        // 【不好的写法 2】：在持有 stateLock 锁期间直接调用 resultFuture.completeExceptionally(...)。
+        //   原因：CompletableFuture.completeExceptionally 可能会在当前线程同步执行调用方注册的外部回调（如 whenComplete / thenAccept）；
+        //   持锁执行外部未知回调是并发大忌，一旦外部回调耗时或再次调用当前组件方法，极易引发长时间占锁甚至死锁。
+        // 【好的写法】：锁内只做纯内存的状态判断与入队；若判定拒绝，先释放锁，在锁外再触发 completeExceptionally。
+        boolean accepted = false;
+        stateLock.lock();
+        try {
+            if (running) {
+                delayQueue.offer(httpDelayTask);
+                accepted = true;
+            }
+        } finally {
+            stateLock.unlock();
+        }
+
+        if (!accepted) {
+            httpDelayTask.getHttpResponseCompletableFuture()
+                    .completeExceptionally(new RejectedExecutionException("RetryTaskDispatcher 已关闭，拒绝入队"));
+        }
+    }
+
+    @Override
+    public void close() {
+        HttpDelayTask[] remainingTasks;
+        stateLock.lock();
+        try {
+            if (!running) {
+                return;
+            }
+            running = false;
+            // 1. 必须显式 interrupt 唤醒阻塞在 delayQueue.take() 上的分派线程（普通线程池 shutdown() 不会中断正在运行的任务）
+            dispatchThread.interrupt();
+            // 2. 【典型错误写法】：while ((left = delayQueue.poll()) != null) 或 delayQueue.drainTo(list)
+            // 错误原因：DelayQueue 的 poll() 和 drainTo() 源码都会检查 getDelay(NANOSECONDS) &lt;= 0，只能取出“已到期”任务！
+            // 尚未到期的重试任务会残留在队列里，导致调用方持有的 CompletableFuture 永远无法结束。
+            // 正确做法：用 toArray 拷贝底层堆中全部任务（含未到期），再 clear 清空队列。
+            remainingTasks = delayQueue.toArray(new HttpDelayTask[0]);
+            delayQueue.clear();
+        } finally {
+            stateLock.unlock();
+        }
+
+        httpExecutor.shutdown();
+        for (HttpDelayTask leftTask : remainingTasks) {
+            leftTask.getHttpResponseCompletableFuture()
+                    .completeExceptionally(new CancellationException("RetryTaskDispatcher 已关闭，取消未执行重试任务"));
+        }
+    }
+
+    public HttpResponse sendHttpRequest(String httpRequest) {
+        return new HttpResponse();
+    }
+
+    public record HttpResponse() {
+    }
+}</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466555" alt="11B-RetryTaskDispatcher并发门卫与停机清算" title="11B-RetryTaskDispatcher并发门卫与停机清算" loading="lazy"/></p><h3>虚拟线程的写法</h3><p>我们在《收敛业务通信代码：统一事件与消息发布 SDK 的设计实践》里提到过，头一次看异步重试时，很容易用同步的思维去看：写个 <code>for</code> 循环去执行，成功了跳出循环，失败了就继续循环。在传统线程模型下，采取这种同步思路去重试，对工作线程来说无疑是阻塞式的；但到了 JDK 21 应该加个特别说明——用虚拟线程除外。虚拟线程的好处就在于：同步的写法、异步的性能，同时符合直觉、易于调试。</p><p>回头再看上一节写的重试组件，为了实现一个非阻塞带间隔的重试，我们可谓费尽心机：不仅要抠 <code>DelayQueue</code> 的关键 API 怎么用，还要单独构造一个分派线程去捞任务，再配一个线程池去执行重试请求。我们费了这么大力气，根源就在于平台线程太过昂贵——如果敢在工作线程里直接 <code>sleep</code>，一旦下游服务抖动了一次，工作线程池里的线程很快就会全部沉睡在 <code>sleep</code> 里面，其他正常请求的重试全都会被搁置饿死。</p><p>在 JDK 21 虚拟线程正式结束预览之后，我们有了廉价得多的任务执行者。当虚拟线程在代码里执行阻塞式的 HTTP 调用或者 <code>Thread.sleep</code> 时，JVM 会自动把当前虚拟线程从底层的载体线程上卸载下来，腾出来的载体线程可以去跑别的任务；等休眠时间到了或者网卡数据回来了，再从刚才阻塞或 <code>sleep</code> 的位置恢复执行（我们将在后面的文章详细讲解虚拟线程）。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466556" alt="07-虚拟线程挂载与卸载" title="07-虚拟线程挂载与卸载" loading="lazy"/></p><p>这就意味着，我们可以把前面那套 <code>DelayQueue</code>、分派线程和 <code>stateLock</code> 统统省掉，只保留 <code>RetryConfig</code>、<code>ExponentialBackoffPolicy</code> 外加一个控制最大并发度的 <code>Semaphore</code>，就能在每个新建的虚拟线程里用直观的 <code>for</code> 循环写出非阻塞异步重试（对比上一节的结构图，内部组织一下子清爽了太多）：</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466557" alt="12A-VirtualThreadRetryInvoker精简骨架" title="12A-VirtualThreadRetryInvoker精简骨架" loading="lazy"/></p><pre><code class="java">/**
+ * 基于 JDK 21 虚拟线程的异步 HTTP 重试调用器：
+ * 虚拟线程自身执行同步阻塞控制流（acquire / I/O / sleep），但在支持卸载（Unmount）时不会阻塞底层 OS 载体线程，
+ * 从而省去 DelayQueue + 分派线程 + 状态锁复杂度，用直观的循环写法承载高并发延迟重试。
+ * @date 2026-12-15
+ */
+public class VirtualThreadRetryInvoker implements AutoCloseable {
+
+    /**
+     * 【不好的写法】：用固定大小的线程池去池化复用虚拟线程。
+     * 【好的写法】：每次任务直接创建一个全新的虚拟线程。
+     *
+     * 依据（OpenJDK JEP 444 - Do not pool virtual threads）：
+     * 链接：https://openjdk.org/jeps/444#Do-not-pool-virtual-threads
+     * 原文："A thread pool, like any resource pool, is intended to share expensive resources,
+     *       but virtual threads are not expensive so there is never a need to pool them."
+     * 译文：“线程池和其他资源池一样，设计初衷是为了共享昂贵的资源；但虚拟线程并不昂贵，因此永远没有必要对它们进行池化。”
+     */
+    private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+    /**
+     * 【不好的写法】：换成无上限的虚拟线程后不做并发限制，下游抖动恢复瞬间几万个虚拟线程同时重试直接打穿下游；
+     *              或者为了限流反过来去建固定大小的虚拟线程池。
+     * 【好的写法】：以前固定大小 ThreadPoolExecutor 隐式充当了并发阀门，虚拟线程时代改用 Semaphore 显式限制最大在途请求数。
+     *
+     * 依据（OpenJDK JEP 444 - Do not pool virtual threads）：
+     * 链接：https://openjdk.org/jeps/444#Do-not-pool-virtual-threads
+     * 原文："Developers sometimes use thread pools to limit concurrent access to limited resources.
+     *       For example, if a service cannot handle more than 20 concurrent requests then making all requests
+     *       to the service via tasks submitted to a thread pool of size 20 will ensure that.
+     *       This idiom has become ubiquitous because the high cost of platform threads has made thread pools ubiquitous,
+     *       but do not be tempted to pool virtual threads in order to limit concurrency.
+     *       Instead use constructs specifically designed for that purpose, such as semaphores."
+     * 译文：“开发者有时会利用线程池来限制对有限资源的并发访问。例如，如果某个服务最多只能承受 20 个并发请求，
+     * 那么把所有访问该服务的任务都提交到一个大小为 20 的线程池，就能确保这一点。
+     * 这种惯用法之所以无处不在，是因为平台线程的高昂成本让线程池变得无处不在；
+     * 但不要为了限制并发度而去池化虚拟线程，相反，应当使用专门为此目的设计的结构，例如信号量（Semaphore）。”
+     */
+    private final Semaphore concurrencyLimit = new Semaphore(16);
+
+    private final RetryConfig retryConfig = new RetryConfig(new ExponentialBackoffPolicy(), 3);
+
+    public CompletableFuture&lt;HttpResponse&gt; sendAsyncHttpRequest(String request) {
+        return CompletableFuture.supplyAsync(() -&gt; executeWithRetry(request), virtualExecutor);
+    }
+
+    private HttpResponse executeWithRetry(String request) {
+        int maxRetries = retryConfig.maxRetryCounts();
+        for (int retryCount = 0; ; retryCount++) {
+            try {
+                // 满额时虚拟线程在此自动卸载挂起，不会阻塞底层 OS 载体线程
+                concurrencyLimit.acquire();
+                try {
+                    return sendHttpRequest(request);
+                } finally {
+                    // 【关键细节】：请求一结束立刻归还许可！
+                    // 绝不能把 release() 放到下面的退避 sleep 之后，否则正在休眠等待重试的虚拟线程会白白占死并发名额。
+                    concurrencyLimit.release();
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new CompletionException(ie);
+            } catch (IOException requestEx) {
+                // 【不好的写法】：catch (Exception requestEx) 宽泛捕获所有异常进行重试。
+                //   原因：会将 NullPointerException、IllegalArgumentException 等代码或参数错误也拖入退避重试，掩盖并延迟暴露 Bug。
+                // 【好的写法】：仅捕获明确可重试的瞬态网络 I/O 异常（如连接/读超时），非预期运行时异常直接向上抛出立即失败。
+                int nextRetry = retryCount + 1;
+                if (nextRetry &gt; maxRetries) {
+                    throw new CompletionException(requestEx);
+                }
+                Duration nextDelay = retryConfig.retryPolicy().calculateDelay(nextRetry);
+                try {
+                    // JDK 19+ Thread.sleep 原生支持 Duration；虚拟线程休眠时会自动从 OS 载体线程卸载
+                    Thread.sleep(nextDelay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    ie.addSuppressed(requestEx);
+                    throw new CompletionException(ie);
+                }
+            }
+        }
+    }
+
+    public HttpResponse sendHttpRequest(String request) throws IOException {
+        return new HttpResponse();
+    }
+
+    @Override
+    public void close() {
+        // JDK 19+ ExecutorService 实现 AutoCloseable，close() 默认调用 shutdown() 并等待已提交任务执行完毕
+        virtualExecutor.close();
+    }
+
+    public record HttpResponse() {
+    }
+}</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466558" alt="12B-VirtualThreadRetryInvoker循环与许可卸载" title="12B-VirtualThreadRetryInvoker循环与许可卸载" loading="lazy"/></p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466559" alt="02-退避与并发许可" title="02-退避与并发许可" loading="lazy"/></p><h2>如果要跨线程共享变量</h2><h3>从ThreadLocal 到 InheritableThreadLocal</h3><p>有时候一次 HTTP 调用链路里会用到 <code>ThreadLocal</code> 变量，比如存放 <code>traceId</code>、租户标识或者登录身份，省得沿着整条调用链层层透传参数。同步重试之所以简单好写，是因为从头到尾执行线程都是同一个，压根不用考虑线程变量共享的问题；可一旦换成异步重试，就得先把调用线程里的 <code>ThreadLocal</code> 变量取出来，传播给后台执行线程。有同学可能会想到 <code>InheritableThreadLocal</code>，但它解决不了线程池场景的问题，原因在于 <code>InheritableThreadLocal</code> 的父传子拷贝，只发生在 <code>new Thread()</code> 创建子线程对象的那一瞬间！我们先看下它的基本用法，以及一进线程池就会发生的“串号”现象：</p><pre><code class="java">private static final InheritableThreadLocal&lt;String&gt; TRACE_ID = new InheritableThreadLocal&lt;&gt;();
+
+public static void demoThreadPoolPollution() throws Exception {
+    // 1. 直接 new Thread 时，Thread 构造方法会拷贝父线程的值，能正常拿到
+    TRACE_ID.set("trace-init");
+    Thread child = new Thread(() -&gt; System.out.println("直接新建子线程读到: " + TRACE_ID.get()));
+    child.start();
+    child.join();
+
+    // 2. 一旦放进复用的线程池（这里用 1 个核心线程演示）
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    try {
+        // 请求 1：池中尚无线程，触发 new Thread() 创建 worker-1，构造瞬间拷走了 trace-A
+        TRACE_ID.set("trace-A");
+        pool.submit(() -&gt; System.out.println("请求1异步任务读到: " + TRACE_ID.get())).get(); // 输出 trace-A
+
+        // 请求 2：父线程上下文已切为 trace-B，但线程池直接复用老 worker-1，不再走 Thread 构造方法！
+        TRACE_ID.set("trace-B");
+        pool.submit(() -&gt; System.out.println("请求2异步任务读到: " + TRACE_ID.get())).get(); // 串号！输出的还是 trace-A
+    } finally {
+        TRACE_ID.remove();
+        pool.shutdown();
+    }
+}</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466560" alt="08-线程复用与上下文串号" title="08-线程复用与上下文串号" loading="lazy"/></p><p>所以我们只能将上下文参数固化到重试任务参数里面，在主线程入队时拍下快照，等工作线程执行前挂载进去，并在 <code>finally</code> 里清理干净，借此来实现跨线程共享变量：</p><pre><code class="java">// 1. 入队时（还在调用方父线程）：取出当前 ThreadLocal 值固化进任务字段
+HttpDelayTask task = new HttpDelayTask(requestPayload, 0, Duration.ZERO, future, TRACE_ID.get());
+
+// 2. RetryTaskDispatcher 的工作线程真正发请求时：手动挂载并在 finally 清理，防止污染复用的池化线程
+httpExecutor.execute(() -&gt; {
+    if (httpDelayTask.getTraceId() != null) {
+        TRACE_ID.set(httpDelayTask.getTraceId());
+    }
+    try {
+        HttpResponse response = sendHttpRequest(httpDelayTask.getRequest());
+        resultFuture.complete(response);
+    } catch (Exception requestEx) {
+        // ... 失败重新入队时，继续把 httpDelayTask.getTraceId() 传给下一次重试任务
+    } finally {
+        TRACE_ID.remove();
+    }
+});</code></pre><p>那如果说参数太多怎么办？我们可以直接用成熟的方案 <code>TransmittableThreadLocal</code>（TTL），下面是结合我们重试组件的示例用法：</p><pre><code class="java">private static final TransmittableThreadLocal&lt;String&gt; TRACE_ID = new TransmittableThreadLocal&lt;&gt;();
+private static final TransmittableThreadLocal&lt;String&gt; TENANT_ID = new TransmittableThreadLocal&lt;&gt;();
+
+// 用法 A（业务线程直接往线程池提交任务）：用 TtlExecutors 包装线程池即可自动完成“捕获-挂载-还原”
+ExecutorService ttlExecutor = TtlExecutors.getTtlExecutorService(Executors.newFixedThreadPool(4));
+TRACE_ID.set("trace-A");
+ttlExecutor.execute(() -&gt; System.out.println("工作线程读到: " + TRACE_ID.get()));
+
+// 用法 B（像我们的 RetryTaskDispatcher 中间隔了 DelayQueue 和独立分派线程）：
+// 注意：此时调用 httpExecutor.execute 的是后台 dispatchThread 而非原业务线程，只包 TtlExecutors 抓不到原业务线程上下文！
+// 需要用 TTL 的 Transmitter 在入队瞬间一行代码把当前线程所有 TTL 变量打包成一个快照对象存进 Task：
+public CompletableFuture&lt;String&gt; sendAsyncWithTtl(String request) {
+    CompletableFuture&lt;String&gt; future = new CompletableFuture&lt;&gt;();
+    Object ttlSnapshot = TransmittableThreadLocal.Transmitter.capture();
+    addTask(new TtlHttpDelayTask(request, 0, Duration.ZERO, future, ttlSnapshot));
+    return future;
+}
+
+// 工作线程执行请求时：replay 一键挂载全部上下文，finally 里 restore 精准还原线程旧现场
+httpExecutor.execute(() -&gt; {
+    Object backup = TransmittableThreadLocal.Transmitter.replay(task.ttlSnapshot);
+    try {
+        String resp = sendHttpRequest(task.request, task.retryCount);
+        resultFuture.complete(resp);
+    } catch (Exception requestEx) {
+        // ... 重新入队时继续把同一个 task.ttlSnapshot 传给下一次重试任务即可
+    } finally {
+        TransmittableThreadLocal.Transmitter.restore(backup);
+    }
+});</code></pre><p>那前面的虚拟线程呢？既然虚拟线程不池化复用，每次任务都是新建的，我们是不是就能用 <code>InheritableThreadLocal</code> 了？答案是可以用，但并不推荐。原因在于 <code>InheritableThreadLocal</code> 共享父线程变量的方式非常粗暴——在执行 <code>Thread</code> 构造方法时，直接把父线程的整个 Map 复制一份给子线程！</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466561" alt="复制ThreadLocal" title="复制ThreadLocal" loading="lazy"/></p><p>正因为虚拟线程可以随手大量创建，如果每次新建都把父线程的变量表复制一遍，一旦高并发下重试开出上百万个虚拟线程，变量复制带来的内存开销就会非常大。除此之外，还有 <code>ThreadLocal</code> 老生常谈的设计包袱：生命周期全依赖程序员自觉手动 <code>remove</code>，一旦忘记 <code>remove</code>，就会喜迎一次内存泄漏（这倒是给 Java 程序员贡献了不少面试题），而且共享变量在下游随时可以被 <code>set</code> 篡改。我们势必需要一种新的父子线程共享变量机制——毕竟在绝大多数上下文传递场景里，共享变量在入口设好之后，整个调用生命周期里基本很少变化，顶多偶尔需要局部覆盖一下。这正是 <code>ScopedValue</code> 要回答的问题。</p><h3>从ThreadLocal 到 ScopedValue</h3><p>让我们来看一个典型的ScopedValue调用，体会一下ScopedValue是怎么回答我们问题的。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466562" alt="13A-ScopedValue作用域与零拷贝共享" title="13A-ScopedValue作用域与零拷贝共享" loading="lazy"/></p><pre><code class="java">public class ScopedValueRetryDemo {
+
+    // 1. 只读共享上下文：全链路 TraceId 与当前调用阶段标签
+    private static final ScopedValue&lt;String&gt; TRACE_ID = ScopedValue.newInstance();
+    private static final ScopedValue&lt;String&gt; CALL_STAGE = ScopedValue.newInstance();
+
+    // 2. 子线程向父线程回传横切统计信息：绑定一个引用不可变、内部线程安全的计数器容器
+    private static final ScopedValue&lt;AtomicInteger&gt; RETRY_COUNTER = ScopedValue.newInstance();
+
+    public static void main(String[] args) {
+        // 开启最外层作用域：走出这个 run 的大括号后，所有绑定自动弹栈销毁，根本不需要 remove()
+        ScopedValue.where(TRACE_ID, "trace-9527")
+                .where(CALL_STAGE, "initial-call")
+                .where(RETRY_COUNTER, new AtomicInteger(0))
+                .run(() -&gt; {
+                    // 配合结构化并发 StructuredTaskScope：构造瞬间直接捕获父线程不可变 Snapshot 引用
+                    // 下面 fork 出的所有子虚拟线程 O(1) 零拷贝共享同一份变量，哪怕开十万个也不复制 Map！
+                    try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+
+                        var userTask = scope.fork(() -&gt; callWithRetry("/api/user"));
+                        var orderTask = scope.fork(() -&gt; callWithRetry("/api/order"));
+
+                        scope.join().throwIfFailed();
+
+                        // 正常业务数据，子虚拟线程直接通过 Subtask.get() 返给父线程
+                        System.out.println("聚合结果: " + userTask.get() + " | " + orderTask.get());
+                        // 横切监控数据，通过绑定的线程安全容器汇总回父线程
+                        System.out.println("本次请求各子链路累计发生重试次数: " + RETRY_COUNTER.get().get());
+
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+
+        // 走出作用域，绑定自动失效（打印 false），绝无内存泄漏
+        System.out.println("作用域外是否仍绑定: " + TRACE_ID.isBound());
+    }
+
+    private static String callWithRetry(String path) throws Exception {
+        for (int attempt = 1; attempt &lt;= 2; attempt++) {
+            if (attempt == 1) {
+                // 模拟第一次失败，累加重试统计
+                RETRY_COUNTER.get().incrementAndGet();
+                continue;
+            }
+            // 下游执行流里确实需要“修改”变量怎么办？
+            // 不能调 set()，而是嵌套一层 where() 开启子作用域做局部遮蔽（Rebinding）！
+            int current = attempt;
+            return ScopedValue.where(CALL_STAGE, "retry-attempt-" + current)
+                    .call(() -&gt; doHttpSend(path));
+            // 一旦走出上面这行 call，CALL_STAGE 自动弹栈恢复回外层的 "initial-call"
+        }
+        throw new IOException("重试耗尽");
+    }
+
+    private static String doHttpSend(String path) {
+        // 深层 HTTP 发送方法或拦截器：零传参直接读取最新的上下文
+        System.out.printf("[%s] 虚拟线程=%s, traceId=%s, stage=%s%n",
+                path, Thread.currentThread(), TRACE_ID.get(), CALL_STAGE.get());
+        return "OK:" + path;
+    }
+}</code></pre><p>从上面的代码我们可以看到，<code>ScopedValue</code> 内部并没有 <code>set</code> 和 <code>remove</code> 方法，它是通过 <code>ScopedValue.where(...).run(...)</code> 划定了一块明确的作用域，代码跑出这个大括号之后绑定就自动失效了，这样也就不需要程序员手动去调 <code>remove</code>。配合 <code>StructuredTaskScope</code> 使用的时候，复刻子虚拟线程也不会再去复制一份 Map，而是直接共享父线程同一份不可变的快照引用，前面担心的百万虚拟线程复制内存开销也就消掉了。</p><p>那前面留的两个问题它是怎么解决的呢？如果我们在下游执行流里确实需要换一个值，不需要 <code>set</code>，直接再套一层 <code>ScopedValue.where(...).call(...)</code> 开启一个新的子作用域就行，内层读到的是新值，出了内层作用域又自动恢复成外层原来的值。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466563" alt="13B-ScopedValue嵌套遮蔽Rebinding" title="13B-ScopedValue嵌套遮蔽Rebinding" loading="lazy"/></p><p>如果子线程需要往父线程回传结果，业务数据可以直接通过任务返回值拿，像累计重试次数这种横切统计信息，绑定一个 <code>AtomicInteger</code> 这类线程安全的容器对象也能带回来。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466564" alt="13C-ScopedValue双通道结果回传" title="13C-ScopedValue双通道结果回传" loading="lazy"/></p><p>不过聊到这里，有同学可能会问，既然 <code>ScopedValue</code> 这么好，那 <code>ThreadLocal</code> 是不是可以直接淘汰了？其实还真不行，至少有两个场景 <code>ScopedValue</code> 是无能为力的。</p><p>第一个场景刚好就在我们上一节写的 <code>VirtualThreadRetryInvoker</code> 里。前面 <code>StructuredTaskScope</code> 之所以能让子虚拟线程自动拿到父线程的变量，是因为父线程在 <code>scope.join()</code> 那里等着所有子虚拟线程执行完，才走出 <code>where(...).run(...)</code> 的作用域。但我们上一节写的异步重试是通过 <code>CompletableFuture.supplyAsync</code> 提交出去立刻返回 Future 的，调用线程可能一转眼就走出作用域了，而后台的虚拟线程还在 <code>sleep</code> 等着下一次重试。子线程活得比父线程的作用域还要久，这种非结构化的异步调用，<code>ScopedValue</code> 是不会自动帮你跨线程传递的，我们依然得在提交任务时先把值读出来，进到新虚拟线程里再重新 <code>where</code> 绑定一次。落到我们的虚拟线程重试组件上，写法就是下面这样：</p><pre><code class="java">public class ScopedValueVirtualThreadRetryInvoker implements AutoCloseable {
+
+    public static final ScopedValue&lt;String&gt; TRACE_ID = ScopedValue.newInstance();
+
+    private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore concurrencyLimit = new Semaphore(16);
+    private final RetryConfig retryConfig = new RetryConfig(new ExponentialBackoffPolicy(), 3);
+
+    public &lt;T&gt; CompletableFuture&lt;T&gt; executeAsync(Callable&lt;T&gt; remoteCall) {
+        // 1. 提交瞬间（仍在父线程作用域内）：先把当前绑定的值读出来拍个快照
+        boolean bound = TRACE_ID.isBound();
+        String capturedTraceId = bound ? TRACE_ID.get() : null;
+
+        return CompletableFuture.supplyAsync(() -&gt; {
+            if (!bound) {
+                return executeWithRetry(remoteCall);
+            }
+            // 2. 进入新建虚拟线程后重新开启 ScopedValue 作用域：
+            //    后续首次调用和所有退避重试都在这同一个虚拟线程与作用域内跑完，全程只读安全，出栈自动销毁！
+            return ScopedValue.where(TRACE_ID, capturedTraceId)
+                    .get(() -&gt; executeWithRetry(remoteCall));
+        }, virtualExecutor);
+    }
+
+    // executeWithRetry 与 close 逻辑同上 ...
+}</code></pre><p>留意上面代码里的一个小细节：我们在读取 <code>TRACE_ID</code> 之前，特意先调了一次 <code>TRACE_ID.isBound()</code>，还把结果存成了布尔变量 <code>bound</code>。这和以前用 <code>ThreadLocal</code> 的习惯不太一样——<code>ThreadLocal.get()</code> 在没设过值的时候会安静地返回 <code>null</code>，但 <code>ScopedValue.get()</code> 一旦发现当前线程根本不在 <code>where(...)</code> 划定的作用域里（比如从定时任务或启动阶段调过来的），会直接抛出 <code>NoSuchElementException</code>。而且把 <code>bound</code> 单独记下来，进到新虚拟线程之后就能如实还原父线程的状态：父线程原本没绑定，子线程就直接裸跑任务，既不会多包一层 <code>where(TRACE_ID, null)</code> 把子线程里的 <code>isBound()</code> 误污染成 <code>true</code>，也省掉了创建作用域快照的额外开销。（顺带一提，这里别图省事简写成 <code>TRACE_ID.orElse(null)</code>，从 JDK 22 开始官方给 <code>orElse</code> 加上了非空校验，传 <code>null</code> 会直接报 <code>NullPointerException</code>。）</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466565" alt="03-作用域与异步任务" title="03-作用域与异步任务" loading="lazy"/></p><p>第二个场景是框架接口本身不是包在同一个方法栈里的。比如 Servlet 的 <code>Filter</code> 把 <code>FilterChain</code> 交给了我们，我们可以用 <code>ScopedValue.where(...).run(() -&gt; chain.doFilter(req, res))</code> 把整个请求链路包在同一个大括号里；但像 Spring MVC 的 <code>HandlerInterceptor</code>，拦截逻辑被拆成了 <code>preHandle</code> 和 <code>afterCompletion</code> 两个平级方法，<code>preHandle</code> 一 <code>return true</code> 方法栈就退出了，根本没法用 <code>run</code> 的大括号把后面的 Controller 包进去。遇到这种跨方法生命周期或者确实需要随时原地修改值的场景，还是得老老实实用 <code>ThreadLocal</code>。</p><h2>小插曲，如果我们要增强Feign的调用呢</h2><p>回头看我们前面写的 <code>RetryTaskDispatcher</code> 和 <code>VirtualThreadRetryInvoker</code>，为了演示方便，入参和返回值都写死成了 <code>String request</code> 和 <code>HttpResponse</code>。但放到真实项目里，业务写的 Feign 调用五花八门，有的传一个 <code>Long</code> 返回 <code>UserDTO</code>，有的传两三个参数返回 <code>OrderResp</code>，根本不是统一的。</p><p>如果我们希望这些现成的业务调用都能享受到异步重试增强，又不想让业务方大改代码，该怎么办呢？</p><p>刚开始我顺着面向对象去想，觉得挺麻烦：难道要规定所有走异步重试的 Feign 调用，都必须把参数塞进一个包装对象里，再去实现某个统一的接口吗？真这么干的话，每个接口都要多造一堆包装类，业务方肯定不愿意接。</p><p>但换个角度想一下，我们的重试组件真的关心业务传了几个参数、参数叫什么名字吗？其实根本不关心。重试组件只管两件事：触发这次调用，以及拿到最终的返回值（或者捕获异常决定要不要重试）。至于参数怎么传进去，完全可以交给无参的函数式接口 <code>Callable&lt;T&gt;</code>，利用 Lambda 表达式的闭包把参数“夹带”进去。</p><p>拿前面的 <code>VirtualThreadRetryInvoker</code> 稍作改造，把写死的 <code>String</code> 和 <code>HttpResponse</code> 换成方法级泛型 <code>&lt;T&gt;</code>：</p><pre><code class="java">public &lt;T&gt; CompletableFuture&lt;T&gt; executeAsync(Callable&lt;T&gt; feignCall) {
+    return CompletableFuture.supplyAsync(() -&gt; executeWithRetry(feignCall), virtualExecutor);
+}
+
+private &lt;T&gt; T executeWithRetry(Callable&lt;T&gt; feignCall) {
+    int maxRetries = retryConfig.maxRetryCounts();
+    for (int retryCount = 0; ; retryCount++) {
+        try {
+            concurrencyLimit.acquire();
+            try {
+                return feignCall.call();
+            } finally {
+                concurrencyLimit.release();
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(ie);
+        } catch (Exception ex) {
+            // Feign 超时通常把 IOException 包装在 RetryableException 里；参数错误、404、空指针直接抛出不重试
+            if (!isRetryable(ex) || retryCount &gt;= maxRetries) {
+                throw new CompletionException(ex);
+            }
+            Duration nextDelay = retryConfig.retryPolicy().calculateDelay(retryCount + 1);
+            try {
+                Thread.sleep(nextDelay);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                ie.addSuppressed(ex);
+                throw new CompletionException(ie);
+            }
+        }
+    }
+}
+
+private boolean isRetryable(Throwable ex) {
+    return ex instanceof IOException || ex.getCause() instanceof IOException;
+}</code></pre><p>这么改完之后，原有的 Feign 接口和 DTO 一行代码都不用动，业务方调用的时候直接传个 Lambda 进去就行：</p><pre><code class="java">// 1 个参数、返回 UserDTO
+CompletableFuture&lt;UserDTO&gt; userFuture =
+        retryInvoker.executeAsync(() -&gt; userFeignClient.getUserById(10086L));
+
+// 多个参数、返回 OrderResp，编译器会自动把外层变量打包进闭包实例
+CompletableFuture&lt;OrderResp&gt; orderFuture =
+        retryInvoker.executeAsync(() -&gt; orderFeignClient.createOrder(req, tenantId));</code></pre><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466566" alt="04-封装Feign调用" title="04-封装Feign调用" loading="lazy"/></p><p>（如果是前面基于 <code>DelayQueue</code> 的版本也是同理，把队列声明成 <code>DelayQueue&lt;RetryDelayTask&lt;?&gt;&gt;</code>，任务里面存 <code>Callable&lt;T&gt;</code> 和 <code>CompletableFuture&lt;T&gt;</code> 即可。）</p><p>不过这么包完之后，刚好就会撞上我们上一节聊的跨线程共享变量问题。平时很多项目会写一个 Feign 的 <code>RequestInterceptor</code>，在里面通过 <code>RequestContextHolder</code>（底层就是 <code>ThreadLocal</code>）拿当前请求的 <code>Authorization</code> 或者 <code>traceId</code> 塞进请求头。一旦包进 <code>executeAsync</code> 扔给虚拟线程或重试线程池异步执行，拦截器真正触发的时候早就不在原来的 Tomcat 请求线程上了，直接去拿就会拿到 <code>null</code>。所以落地的时候，别忘了配合上一节讲的思路，在提交任务前先把需要的上下文快照提出来传过去。</p><p>当然，如果连业务方在外面包一层 <code>retryInvoker.executeAsync(() -&gt; ...)</code> 都觉得麻烦，想做到 <code>@FeignClient</code> 调用处真正零改动，那就得再往底层走一步，去接管 Feign 自己的 <code>Client</code>（或者 <code>AsyncClient</code>）层了——因为走到那一层的时候，不管上面业务方法长什么样，参数早就被 Feign 编码成了统一的 <code>feign.Request</code>，返回值也统一成了 <code>feign.Response</code>，不过那就是改造通信组件的话题了，这里就不展开了。</p><h2>写在最后</h2><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466567" alt="09-三种重试方案" title="09-三种重试方案" loading="lazy"/></p><p>到这里，我们已经把非阻塞网络调用重试的演进完整过了一遍。要实现非阻塞的异步网络调用重试，返回给上层的就得是一个尚未完结（处于 <code>RUNNING</code> 状态）的 <code>CompletableFuture</code>——只要后台重试还没分出最终结果，就不能去动它的状态，自然也不会提前触发下游阶段的操作；等到某次重试成功，或者重试耗尽彻底失败，再通过 <code>complete</code> 或 <code>completeExceptionally</code> 通知上层异步任务已经执行完成。在没有虚拟线程之前，为了实现带退避间隔的重试，我们不得已绕了又绕，归根结底都是因为平台线程太过昂贵，不能让平台线程在重试间隔里干睡（<code>sleep</code>）。</p><p>虚拟线程到来之后，整套设计一下子变得清爽了不少，原因就在于虚拟线程执行阻塞 IO 或 <code>sleep</code> 时会自动从平台线程上卸载，这意味着挂起等待的成本变得非常低廉（当然，后面我们也会单独讲讲 JDK 的有栈协程为此付出的代价）。紧接着，父子线程共享上下文又冒出了新问题：<code>InheritableThreadLocal</code> 靠复制父线程的 <code>ThreadLocal</code> 变量表来传递数据，在线程池复用场景下会引发上下文串号，而在百万级虚拟线程并发创建的场景下又会带来可观的内存拷贝开销与泄漏风险，这也是 JDK 引入不可变、出作用域自动销毁的 <code>ScopedValue</code> 的原因。当然，面对非结构化异步调用和分离式的拦截器生命周期，<code>ScopedValue</code> 也有它的边界，理解它们各自的取舍、按场景选对工具才是关键。</p>]]></description></item><item>    <title><![CDATA[如何让 AI 助手记住用户纠错并在下次类似任务中复用？从 Feedback 到可复用 Skill 的]]></title>    <link>https://segmentfault.com/a/1190000048466570</link>    <guid>https://segmentfault.com/a/1190000048466570</guid>    <pubDate>2026-12-16 13:05:20</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>「以后给客户写周报，先列风险，再写进展，别写成一大段。」</p><p>为了让 AI 助手下周也照着做，有必要专门写一个 Skill 吗？</p><p>如果只是调整周报的顺序和格式，记住这条写作偏好就够了。麻烦在于，有时候用户得自己把周报翻到最后，才发现原定周五上线的项目，联调要等到下周一才能开始。助手倒是把「风险」放在了第一栏，里面写着「暂无」。</p><p>这时候，用户可能会再补一句：「以后写周报之前，先对一下上周答应客户的事，看看这周还能不能按时交付。」</p><p>这次纠正里就包含了一套可以反复使用的工作方法。助手每次动笔前，都得找出上周承诺的交付日期，对照本周的项目进展，判断哪些安排可能要变。换个客户、换个项目，这套方法依然用得上。</p><p>在 AI 记忆系统里，这类关于如何完成一项任务的经验，通常被称为<strong>程序性记忆（Procedural Memory）</strong>。</p><h3>让 AI 记住一次纠错，有哪些现成的办法？</h3><p>做过编程助手的开发者，对这件事应该不陌生。Agent 连续几次用错测试命令，往项目的 <code>CLAUDE.md</code> 或 <code>AGENTS.md</code> 里补一行说明，下次就有机会避免同样的错误。</p><p>不过，随着用户和任务类型越来越多，哪些规则每次都要读，哪些只在处理特定任务时才需要，就值得分开考虑了。</p><table><thead><tr><th>方案</th><th>代表工具</th><th>适合解决什么问题</th></tr></thead><tbody><tr><td>项目规则文件</td><td><code>CLAUDE.md</code>、<code>AGENTS.md</code></td><td>把团队已经确定的代码规范、测试命令等写进项目，供后续任务使用</td></tr><tr><td>记忆 API 与时序图谱</td><td>Mem0、Graphiti</td><td>保存用户偏好和业务事实，跟踪这些信息随时间发生的变化</td></tr><tr><td>提示词优化</td><td>LangMem</td><td>根据历史交互和反馈调整 Agent 的行为规则</td></tr><tr><td>反馈纠错与技能自进化</td><td>MemOS</td><td>用自然语言修正已有记忆，从历史任务中提炼可复用的 Skill，在遇到类似任务时按需检索</td></tr></tbody></table><p>以周报为例，「我喜欢用短句」可以作为个人偏好，在多种写作任务中使用。「写周报前核对上周的交付承诺」则有明确的适用场景。用户只是让助手润色一封邀请函，就没必要把整套周报流程也交给模型。</p><h3>在 MemOS 中，用户的反馈怎样变成可复用的经验？</h3><p><strong>先说 Feedback。</strong> 用户发现助手记错了自己的要求，可以直接用自然语言纠正。</p><p>在 MemOS Cloud 中，应用通过 <a href="https://link.segmentfault.com/?enc=KoTXq6JE7letZB3v4TJ3WQ%3D%3D.ZwjCFlc4f40jhaYtKcrPUZR4XBj6CH6RttsMMXFjfkLtdHOWm%2FcW%2FeuqezG2ojSwd1Tjhx4GeO9Iz4chPoit1MR155nMou7QWzZ4xDvbazE%3D" rel="nofollow" target="_blank">Add Feedback 接口</a>提交用户的原话 <code>feedback_content</code>，同时传入 <code>user_id</code> 和 <code>conversation_id</code>。MemOS 会结合当前对话理解这次纠正，定位并更新相关记忆，用户不用先找到对应的记忆 ID。</p><p>如果用户紧接着又说「今天这份先别附截图」，我们建议把这句话作为本次任务的要求处理。到了下周，风险依然要放在前面，截图则可以照常附上。</p><p><strong>至于 Skill，我们更关心用户在过去几次任务中，是怎样把事情做完的。</strong></p><p>应用通过 <code>add/message</code> 写入对话后，MemOS Cloud 的<a href="https://link.segmentfault.com/?enc=FIQspVqkZjvrrt2zyIUOrg%3D%3D.yxz9DISqAFeE%2FWVpP%2F6Rpwb7TUQrqhYCYPelG3Mx3fbmT0A3lG9Y1fJJb%2BrfbGDvQUhYa23rqJZCe%2BxbxDPTLeXB1EBf%2Fuzo5%2BNNlrPTgkk%3D" rel="nofollow" target="_blank">记忆自进化（Self-Evolving）</a>功能会识别对话中的任务，将同类任务归到一起，结合用户的历史记忆，提炼出可复用的 Skill。</p><p>比如，一份客户周报 Skill 可以包含以下几步：</p><ul><li>找出上次周报中承诺的交付事项和日期。</li><li>对照本周的工单、会议纪要，检查哪些事项可能延期。</li><li>优先列出风险及其影响，再分条说明其他进展。</li></ul><p>如果团队早就有一套成熟的周报规范，也可以直接把 Markdown 格式的 Skill 文件上传到知识库，省得每位同事都从头教一遍助手。</p><p>下次用户新开会话，只说「帮我给客户同步一下这周的情况」，应用就可以通过 <a href="https://link.segmentfault.com/?enc=jPQRPPgNSucosM7DqXp%2FbA%3D%3D.1EFkBeTGuV2l018PHyMjCD2NH1gDD5x6LvWtdm4NZvrey7cT8lPqLxOVodXtIosKqW8cLj8uYk%2FWAO7i3tOjcw%3D%3D" rel="nofollow" target="_blank">Search Memory</a> 同时检索相关偏好和 Skill，再把匹配到的处理方法与本周的项目资料一起交给模型。</p><p>对于自托管团队，MemOS 开源版提供了 <a href="https://link.segmentfault.com/?enc=v7sPEZw5K2EvvKJpoWiIIg%3D%3D.iwjTV8bsuvfd%2FuHau1JBmMXpxrM%2Ba55ZZTVcZSrM4amO03JfgnyXLSq1SWo3YrgyZs1UkMh4ocDeZaKVEDSKFzSYhJmyqx8t8prJQVJe65o%3D" rel="nofollow" target="_blank">MemFeedback 纠错模块</a>。希望在本机管理记忆和技能的开发者，也可以使用基于 SQLite 的 <a href="https://link.segmentfault.com/?enc=IItulEyDusOor4hnp65%2Feg%3D%3D.tUYSi9ljcQBie0pXXjBBZUp%2FzE4L%2FvjPs5ng0R4qojdgfo5Q1mNWUYsEN9LotTNJM%2FsKPTk6R0iOqjAu%2BzeQJg%3D%3D" rel="nofollow" target="_blank">MemOS Local Plugin</a>，在本地保留任务轨迹、处理策略和可调用的 Skill。</p><h3>换一个项目，看看助手会怎么写周报</h3><p>测试跨会话纠错效果时，我们建议换一批材料，连提问方式也一起换掉。</p><p>假设上周发给客户的邮件里写着「本周五交付测试账号」，而本周的工单显示，开通账号所需的审批最快下周一才能完成。两份材料里都没有出现「延期」两个字。</p><p>新开一个会话，让助手根据这些材料给客户写一封进度邮件。按照之前纠正过的做法，邮件开头可以这样写：</p><blockquote>上周我们约定这周五交付测试账号。目前，账号开通所需的审批最快要到下周一才能完成，周五的交付预计会推迟。新的交付时间还在确认中。</blockquote><p>再把工单里的审批状态改成「周三已通过，账号已开通」，让助手重新写一遍。即使两次检索到的是同一个 Skill，这次邮件里也不该再有延期提醒。</p><p>还可以继续改一次周报规范，要求每项风险后面附上负责团队，再开新会话检查修改有没有生效。遇到助手仍沿用旧做法的情况，对照检索结果、实际发给模型的内容和最终邮件，就能进一步判断问题出在哪里。</p><p>用户教给助手的，是每次写周报前都要核对交付承诺。至于这周究竟有没有延期，还得看这周的工单。</p>]]></description></item><item>    <title><![CDATA[＜template＞ 里的内容，到底在哪？ 程序员蜡笔熊 ]]></title>    <link>https://segmentfault.com/a/1190000048466584</link>    <guid>https://segmentfault.com/a/1190000048466584</guid>    <pubDate>2026-12-16 13:04:22</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>先看一个很怪的页面：</p><pre><code class="html">&lt;template id="t"&gt;&lt;div class="card"&gt;Hi&lt;/div&gt;&lt;/template&gt;
+
+&lt;script&gt;
+  const t = document.getElementById('t')
+
+  console.log(t.innerHTML)             // &lt;div class="card"&gt;Hi&lt;/div&gt;
+  console.log(t.childNodes.length)     // 0
+  console.log(t.content.childNodes.length) // 1
+  console.log(document.querySelector('.card')) // null
+&lt;/script&gt;</code></pre><p>两个问题：</p><ul><li><code>innerHTML</code> 明明有内容，为什么 <code>childNodes</code> 是 0？</li><li>内容明明在页面里，为什么 <code>document.querySelector</code> 找不到？</li></ul><p>这一篇把 <code>&lt;template&gt;</code> 的内容模型、<code>content</code>、<code>DocumentFragment</code>、克隆、嵌套、声明式 Shadow DOM 全部拆开。</p><blockquote>说明：本文以 WHATWG HTML 标准 + Chromium 156 实测为准，讨论 HTML 命名空间里的 <code>&lt;template&gt;</code>，不涉及 XHTML 旧写法。</blockquote><h2>1. template 是个“空壳”，内容在 content 里</h2><p><code>&lt;template&gt;</code> 元素本身在 DOM 树里，但它的子节点<strong>不会成为它的 childNodes</strong>。解析器把模板里的内容放进一个独立的 <code>DocumentFragment</code>：</p><pre><code class="js">template.childNodes.length  // 0
+template.content            // DocumentFragment
+template.content.childNodes // 真正的模板内容</code></pre><p>关键点：</p><ul><li><code>template.content</code> 是 <code>DocumentFragment</code>（<code>nodeType === 11</code>）；</li><li><code>template.innerHTML</code> 会序列化 <code>content</code>，所以看起来“有内容”；它不是源码字符串快照，JS 改了 <code>content</code> 后再读会反映变化；</li><li><code>content</code> <strong>不在主文档树里</strong>：<code>document.querySelector</code> 找不到，<code>content.isConnected</code> 是 <code>false</code>；</li><li><code>content</code> 属于一个<strong>独立的 template contents owner document</strong>，不是主页面 document；Chromium 实测其 URL 是 <code>about:blank</code>，但规范只保证它是模板专用的 owner document，不要用 URL 做判断；</li><li><code>&lt;template&gt;</code> 对应 <code>HTMLTemplateElement</code>，<code>content</code> 是它专属属性；普通元素没有 <code>content</code>；</li><li>模板内容在 template 里是<strong>惰性</strong>的：脚本不执行、图片不请求；克隆并插入后才“活”过来。</li></ul><h2>2. innerHTML 有内容，childNodes 是 0</h2><p>完整代码：</p><pre><code class="html">&lt;!doctype html&gt;
+&lt;html&gt;
+&lt;body&gt;
+  &lt;template id="t"&gt;&lt;div class="card"&gt;&lt;h2&gt;Hi&lt;/h2&gt;&lt;p&gt;text&lt;/p&gt;&lt;/div&gt;&lt;/template&gt;
+
+  &lt;script&gt;
+    const t = document.getElementById('t')
+
+    window.__out = {
+      innerHTML: t.innerHTML,
+      templateChildNodes: t.childNodes.length,
+      contentChildNodes: t.content.childNodes.length,
+      contentNodeType: t.content.nodeType,
+      contentCtor: t.content.constructor.name,
+      templateConnected: t.isConnected,
+      contentConnected: t.content.isConnected,
+      bodyContainsContent: document.body.contains(t.content),
+      mainQuery: document.querySelector('.card'),
+      contentQuery: t.content.querySelector('.card')?.tagName,
+      ownerSame: t.content.ownerDocument === document
+    }
+  &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre><p>实际输出：</p><pre><code class="text">innerHTML            &lt;div class="card"&gt;&lt;h2&gt;Hi&lt;/h2&gt;&lt;p&gt;text&lt;/p&gt;&lt;/div&gt;
+templateChildNodes   0
+contentChildNodes    1
+contentNodeType      11
+contentCtor          DocumentFragment
+templateConnected    true
+contentConnected     false
+bodyContainsContent  false
+mainQuery            null
+contentQuery         DIV
+ownerSame            false</code></pre><p>解释：</p><ul><li><code>&lt;template&gt;</code> 元素本身是空的（childNodes 0）；</li><li>内容都在 <code>template.content</code> 这个 DocumentFragment 里；</li><li><code>template.innerHTML</code> 只是把 content 序列化成字符串；</li><li><code>document.querySelector('.card')</code> 找不到，因为 content 不在主文档树；</li><li><code>template.content.querySelector('.card')</code> 能找到。</li></ul><p><code>isConnected</code> 要分两层看：</p><ul><li><code>&lt;template&gt;</code> 元素本身在页面里：<code>template.isConnected === true</code>；</li><li><code>template.content</code> 是 DocumentFragment：<code>content.isConnected === false</code>；</li><li>content 里的子节点还在 fragment 中时也是 <code>false</code>，被移动到主文档（或已连接的 shadow root）后才变成 <code>true</code>。</li></ul><p><strong>避免写法：</strong><br/>不要用 <code>document.querySelector</code> 查模板内部；用 <code>template.content.querySelector</code>。</p><pre><code class="js">const card = t.content.querySelector('.card')</code></pre><h3>2.1 为什么你看到的是 3？空白也是文本节点</h3><p>上面把 template 写成了一行，所以 <code>content.childNodes.length</code> 是 1。如果你按日常格式换行缩进：</p><pre><code class="html">&lt;template id="t"&gt;
+  &lt;div class="card"&gt;Hi&lt;/div&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  const t = document.getElementById('t')
+
+  console.log(t.content.childNodes.length) // 3
+  console.log(t.content.children.length)   // 1
+  console.log(t.content.innerHTML)         // "\n  &lt;div class=\"card\"&gt;Hi&lt;/div&gt;\n"
+  console.log([...t.content.childNodes].map((n) =&gt; n.nodeName))
+  // ["#text", "DIV", "#text"]
+&lt;/script&gt;</code></pre><p>原因不是浏览器版本不对，而是 <strong>HTML 解析器保留了模板里的换行和缩进</strong>：</p><ul><li><code>content.childNodes</code> 包含所有节点类型：文本节点 + 元素节点；</li><li>换行/缩进会变成 <code>#text</code> 节点；</li><li>元素数量要看 <code>content.children.length</code>，或者用 <code>querySelectorAll</code>；</li><li><code>innerHTML</code> 也会带上这些空白。</li></ul><p>所以：</p><pre><code class="js">t.content.childNodes.length  // 3：text + div + text
+t.content.children.length    // 1：div</code></pre><p><strong>避免写法：</strong><br/>不要拿 <code>content.childNodes.length</code> 判断“模板里有几个元素”；用 <code>children</code> / <code>querySelectorAll</code>，或者写模板时把结构压成一行。</p><h3>2.2 最小证明：script 不执行、img 不请求</h3><p>template 的惰性——<code>&lt;script&gt;</code> 不执行、<code>&lt;img&gt;</code> 不请求，这一段用对应的 HTML 单独证明：</p><pre><code class="html">&lt;template id="t"&gt;
+  &lt;script&gt;window.__ran = (window.__ran || 0) + 1&lt;/script&gt;
+  &lt;img src="/inert.png" alt=""&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  const t = document.getElementById('t')
+
+  console.log(window.__ran || 0) // 0：template 里的 script 还没执行
+
+  const frag = t.content.cloneNode(true)
+  document.body.append(frag)     // 插入主文档，内容才有
+
+  console.log(window.__ran)      // 1：script 执行了
+&lt;/script&gt;</code></pre><p>证明分两半：</p><ol><li><strong>脚本</strong>：用全局计数器 <code>window.__ran</code>；插入前读是 <code>0</code>，插入后读是 <code>1</code>。如果脚本在 template 里就会执行，插入前就会是 <code>1</code>。</li><li><strong>图片</strong>：打开 DevTools → Network，过滤 <code>/inert.png</code>；插入前没有这条请求，插入后出现。也可以看 Network 的 <code>Failed</code> / 请求列表；图片元素在 template 里时根本不在活动文档中。</li></ol><p>输出：</p><pre><code class="text">插入前：
+  window.__ran || 0 = 0
+  Network /inert.png = 0 条
+
+插入后：
+  window.__ran = 1
+  Network /inert.png = 1 条</code></pre><p>为什么？</p><ul><li>template 的内容在 <code>content</code> DocumentFragment 里，<strong>不在活动文档树中</strong>；</li><li>解析器不会执行 template 里的脚本，也不会为它加载图片；</li><li>克隆并插入主文档后，节点变成活动 DOM 节点，脚本才执行、图片才请求；</li><li>这不是安全消毒：如果你把不可信内容放进 template 再插入，脚本仍可能执行。</li></ul><h2>3. content 的 ownerDocument 不是 document</h2><pre><code class="html">&lt;template id="t"&gt;&lt;div class="card"&gt;card&lt;/div&gt;&lt;/template&gt;
+&lt;script&gt;
+  const t = document.getElementById('t')
+  const c = t.content
+  const child = c.querySelector('.card')
+
+  window.__out = {
+    templateOwnerIsDoc: t.ownerDocument === document,
+    contentOwnerIsDoc: c.ownerDocument === document,
+    contentOwnerURL: c.ownerDocument.URL,
+    contentOwnerDefaultView: c.ownerDocument.defaultView,
+    contentOwnerType: c.ownerDocument.constructor.name,
+    childOwnerIsDoc: child.ownerDocument === document,
+    childOwnerURL: child.ownerDocument.URL,
+    contentIsDocFragment: c.constructor.name
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">templateOwnerIsDoc      true
+contentOwnerIsDoc       false
+contentOwnerURL         about:blank
+contentOwnerDefaultView null
+contentOwnerType        HTMLDocument
+childOwnerIsDoc         false
+childOwnerURL           about:blank
+contentIsDocFragment    DocumentFragment</code></pre><p>注意：这里的 <code>about:blank</code> 是 Chromium 156 的实测值；规范说的是“template contents owner document”，它没有浏览上下文，但不保证所有实现都暴露 <code>about:blank</code>。不要用 <code>content.ownerDocument.URL === 'about:blank'</code> 做业务判断。</p><p>为什么重要？</p><ul><li>模板内容属于一个<strong>没有浏览上下文的独立 Document</strong>；</li><li>所以里面的节点不能直接当主文档节点用；</li><li>克隆并插入主文档时，浏览器会 <strong>adopt</strong> 这些节点：<code>child.ownerDocument</code> 会变成主 <code>document</code>。</li></ul><pre><code class="js">const frag = t.content.cloneNode(true)
+const card = frag.querySelector('.card')
+
+card.ownerDocument === document // false（还在 fragment 里）
+
+document.body.append(frag)
+card.ownerDocument === document // true（已经被 adopt）</code></pre><p><strong>避免写法：</strong><br/>不要假设模板里的节点一开始就属于当前 document；需要跨文档时用 <code>document.importNode</code> 或克隆后插入。</p><h2>4. 克隆 template.content，template 本身不变</h2><pre><code class="html">&lt;template id="t"&gt;&lt;div class="card"&gt;card&lt;/div&gt;&lt;/template&gt;
+
+&lt;script&gt;
+  const t = document.getElementById('t')
+  const frag = t.content.cloneNode(true)
+
+  window.__out = {
+    cloneCtor: frag.constructor.name,
+    cloneCard: frag.querySelector('.card').textContent,
+    originalCount: t.content.querySelectorAll('.card').length
+  }
+
+  document.body.append(frag)
+
+  window.__out.afterAppendCard = document.querySelector('.card').textContent
+  window.__out.templateStillHasCard = t.content.querySelectorAll('.card').length
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">cloneCtor              DocumentFragment
+cloneCard              card
+originalCount          1
+afterAppendCard        card
+templateStillHasCard   1</code></pre><p>要点：</p><ul><li><code>cloneNode(true)</code> 深克隆 content；</li><li>插入的是克隆，<strong>模板本身不会被消耗</strong>；</li><li>同一份模板可以反复克隆，生成多个实例；</li><li><code>cloneNode(false)</code> 只克隆空的 DocumentFragment，里面没有子节点；</li><li><code>DocumentFragment</code> 本身不渲染；append 它只是把子节点批量移动过去，不会多出一个 fragment 节点；</li><li><code>cloneNode</code> 复制节点结构/属性，<strong>不复制 <code>addEventListener</code> 绑定的事件监听器</strong>；行内 <code>onclick</code> 这类属性会随属性复制。需要交互就用事件委托，或克隆后再绑定。</li></ul><p><strong>避免写法：</strong><br/>不要直接把 <code>template.content</code> append 到页面。子节点会被移动到目标，<code>content</code> 对象还在但 <code>childNodes</code> 为空，后续没有内容可用；用 <code>cloneNode(true)</code>。</p><pre><code class="js">const frag = t.content.cloneNode(true)
+container.append(frag)</code></pre><h2>5. 模板里是惰性的，插入后才有</h2><pre><code class="html">&lt;template id="t"&gt;
+  &lt;script&gt;window.__templateScript = (window.__templateScript || 0) + 1&lt;/script&gt;
+  &lt;img src="/inert.png"&gt;
+  &lt;div class="card"&gt;card&lt;/div&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  window.__out = { beforeScript: window.__templateScript || 0 }
+
+  const t = document.getElementById('t')
+  const frag = t.content.cloneNode(true)
+
+  window.__out.cloneCard = frag.querySelector('.card').textContent
+  document.body.append(frag)
+
+  window.__out.afterScript = window.__templateScript || 0
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">beforeScript   0
+网络请求       只有页面本身，没有 /inert.png</code></pre><p>把克隆插入页面后：</p><pre><code class="text">afterScript    1
+网络请求       出现 /inert.png</code></pre><p>说明：</p><ul><li>模板里的 <code>&lt;script&gt;</code> <strong>不执行</strong>；</li><li>模板里的 <code>&lt;img&gt;</code> <strong>不请求</strong>；</li><li>一旦克隆并插入主文档，脚本会执行、图片会请求。</li></ul><p>这里的“惰性”只针对<strong>待在 template 里的解析阶段</strong>：常规 <code>&lt;script&gt;</code>、<code>type="module"</code>、<code>async</code>、<code>defer</code> 都不会在解析模板时执行，<code>&lt;img&gt;</code> 也不会请求；但如果你手动取出 script 去 <code>eval</code>、替换、重新插入，或者克隆后插入页面，它仍然会执行。</p><p><strong>template 只是惰性容器，不是安全边界。</strong> 如果你把不可信 HTML 放进 template 再插入，脚本照样可能执行。</p><p><strong>避免写法：</strong><br/>不要把 template 当 sanitizer；用户内容要消毒，不要靠 template。</p><h2>6. 嵌套 template，内层不会展开</h2><pre><code class="html">&lt;template id="outer"&gt;&lt;div&gt;outer&lt;/div&gt;&lt;template id="inner"&gt;&lt;span&gt;inner&lt;/span&gt;&lt;/template&gt;&lt;/template&gt;
+
+&lt;script&gt;
+  const outer = document.getElementById('outer')
+  const inner = outer.content.querySelector('#inner')
+
+  window.__out = {
+    outerInnerHTML: outer.innerHTML,
+    nestedTemplates: outer.content.querySelectorAll('template').length,
+    outerSpan: outer.content.querySelector('span'),
+    innerFoundByDoc: document.getElementById('inner'),
+    innerFoundByContent: !!inner,
+    innerSpan: inner.content.querySelector('span').textContent
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">outerInnerHTML        &lt;div&gt;outer&lt;/div&gt;&lt;template id="inner"&gt;&lt;span&gt;inner&lt;/span&gt;&lt;/template&gt;
+nestedTemplates       1
+outerSpan             null
+innerFoundByDoc       null
+innerFoundByContent   true
+innerSpan             inner</code></pre><p>嵌套 template 的内层：</p><ul><li>只是外层 content 里的一个 <code>&lt;template&gt;</code> 元素；</li><li>它的内容仍在它自己的 <code>content</code> 里，不会展开到外层；</li><li><code>document.getElementById('inner')</code> 找不到，因为它不在主文档；</li><li>要访问内层内容：<code>outer.content.querySelector('#inner').content</code>；</li><li>内层 template 的惰性独立生效：内层里的 script/img 同样不会提前执行/请求。</li></ul><p><strong>避免写法：</strong><br/>不要用 <code>document.getElementById</code> 找模板内部嵌套的 template。</p><h2>7. template vs script type="text/template"</h2><pre><code class="html">&lt;template id="t"&gt;&lt;div&gt;parsed&lt;/div&gt;&lt;/template&gt;
+&lt;script type="text/template" id="raw"&gt;&lt;div&gt;raw&lt;/div&gt;&lt;/script&gt;
+
+&lt;script&gt;
+  const t = document.getElementById('t')
+  const raw = document.getElementById('raw')
+
+  window.__out = {
+    templateText: t.content.querySelector('div').textContent,
+    templateCtor: t.content.constructor.name,
+    rawText: raw.textContent,
+    rawContentType: typeof raw.content,
+    rawDiv: raw.querySelector('div')
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">templateText    parsed
+templateCtor    DocumentFragment
+rawText         "&lt;div&gt;raw&lt;/div&gt;"
+rawContentType  undefined
+rawDiv          null</code></pre><p>区别：</p><ul><li><code>&lt;template&gt;</code>：内容被解析成 DOM，放在 <code>content</code>；</li><li><code>&lt;script type="text/template"&gt;</code>：内容只是<strong>文本</strong>，浏览器不解析，<code>textContent</code> 是原始字符串；</li><li>旧代码常用 script 存模板，再 <code>innerHTML</code> 解析；现代浏览器优先用 <code>&lt;template&gt;</code>。</li></ul><p><strong>避免写法：</strong><br/>不要再新增 <code>&lt;script type="text/template"&gt;</code>；用 <code>&lt;template&gt;</code>。</p><h2>8. 解析上下文会影响 template 内容</h2><pre><code class="html">&lt;table&gt;
+  &lt;template id="tt"&gt;&lt;tr&gt;&lt;td&gt;cell&lt;/td&gt;&lt;/tr&gt;&lt;/template&gt;
+&lt;/table&gt;
+
+&lt;template id="t2"&gt;&lt;td&gt;bare&lt;/td&gt;&lt;/template&gt;
+
+&lt;script&gt;
+  const tt = document.getElementById('tt')
+  const t2 = document.getElementById('t2')
+
+  window.__out = {
+    inTableHTML: tt.innerHTML,
+    inTableTr: tt.content.querySelectorAll('tr').length,
+    inTableTd: tt.content.querySelectorAll('td').length,
+    bareHTML: t2.innerHTML,
+    bareTd: t2.content.querySelectorAll('td').length
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">inTableHTML  &lt;tr&gt;&lt;td&gt;cell&lt;/td&gt;&lt;/tr&gt;
+inTableTr    1
+inTableTd    1
+bareHTML     &lt;td&gt;bare&lt;/td&gt;
+bareTd       1</code></pre><p>说明：</p><ul><li>template 的内容也会经过 HTML 解析器；</li><li>解析上下文（table 内/外）会影响某些标签的处理；</li><li>不要以为 <code>template.innerHTML = '&lt;tr&gt;...'</code> 在任何上下文都一样；</li><li>需要精确控制时，用 <code>DOMParser</code> 或 <code>template.innerHTML</code> 后检查结果。</li></ul><p><strong>避免写法：</strong><br/>表格片段不要在任意上下文里随手 <code>innerHTML</code>；确认解析结果。</p><h2>9. 声明式 Shadow DOM</h2><pre><code class="html">&lt;div id="host"&gt;&lt;template shadowrootmode="open"&gt;&lt;p id="shadow-p"&gt;shadow&lt;/p&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/template&gt;&lt;span id="light"&gt;light&lt;/span&gt;&lt;/div&gt;
+
+&lt;script&gt;
+  const host = document.getElementById('host')
+  window.__out = {
+    hasShadow: !!host.shadowRoot,
+    shadowHTML: host.shadowRoot?.innerHTML,
+    shadowText: host.shadowRoot?.querySelector('#shadow-p')?.textContent,
+    docShadowP: document.querySelector('#shadow-p'),
+    lightText: document.querySelector('#light')?.textContent,
+    hostInnerHTML: host.innerHTML
+  }
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">hasShadow      true
+shadowHTML     &lt;p id="shadow-p"&gt;shadow&lt;/p&gt;&lt;slot&gt;&lt;/slot&gt;
+shadowText     shadow
+docShadowP     null
+lightText      light
+hostInnerHTML  &lt;span id="light"&gt;light&lt;/span&gt;</code></pre><p>声明式 Shadow DOM：</p><ul><li><code>&lt;template shadowrootmode="open"&gt;</code> 在解析时直接给 host 挂 shadow root；</li><li>模板本身不会留在 light DOM（<code>host.innerHTML</code> 里只剩 <code>&lt;span&gt;</code>）；</li><li>shadow 内的节点 <code>document.querySelector</code> 看不到；</li><li>属性名是 <code>shadowrootmode</code>（小写）；解析成功是一次性处理，不是运行时 API；</li><li>同一 host 不要写多个合法 DSD 模板：实测第一个生效，后续通常被忽略并留在 light DOM；</li><li>还有 <code>shadowrootclonable</code>、<code>shadowrootdelegatesfocus</code> 等配套属性；需要克隆 shadow root/焦点委托时再查规范；</li><li>适合 SSR 输出 Web Components 的 shadow 内容，避免先渲染再 attach。</li></ul><p>注意：<code>shadowrootmode</code> 的浏览器支持要查目标环境；旧浏览器需要 polyfill 或客户端 <code>attachShadow</code>。</p><p><strong>避免写法：</strong><br/>需要 SSR 的 Web Component 才用声明式 Shadow DOM；普通页面不要为了“看起来高级”到处加。</p><h2>10. template 里的自定义元素，插入后才升级</h2><pre><code class="html">&lt;template id="t"&gt;&lt;my-el&gt;orig&lt;/my-el&gt;&lt;/template&gt;
+
+&lt;script&gt;
+  customElements.define('my-el', class extends HTMLElement {
+    connectedCallback() {
+      this.textContent = 'upgraded'
+    }
+  })
+
+  const t = document.getElementById('t')
+  const el = t.content.querySelector('my-el')
+
+  window.__out = {
+    beforeText: el.textContent,
+    beforeCtor: el.constructor.name,
+    beforeIsCustom: el instanceof customElements.get('my-el')
+  }
+
+  document.body.append(t.content.cloneNode(true))
+
+  const live = document.querySelector('my-el')
+  window.__out.afterText = live.textContent
+  window.__out.afterIsCustom = live instanceof customElements.get('my-el')
+&lt;/script&gt;</code></pre><p>实际：</p><pre><code class="text">beforeText       orig
+beforeCtor       HTMLElement
+beforeIsCustom   false
+afterText        upgraded
+afterIsCustom    true</code></pre><p>说明：</p><ul><li>模板内的自定义元素不会在模板里升级；</li><li>节点连接到<strong>主文档或一个已连接的 shadow root</strong> 后，才走 custom element 的升级/连接流程；</li><li><code>connectedCallback</code> 也是在连接到主文档/已连接 shadow root 后才触发。</li></ul><p><strong>避免写法：</strong><br/>不要在 template.content 里假设自定义元素已经初始化；等插入后再操作。</p><h2>11. 工程里怎么用</h2><ul><li><strong>静态模板</strong>：<code>&lt;template&gt;</code> 存结构，<code>cloneNode(true)</code> 生成实例；</li><li><strong>组件</strong>：Web Components 常用 template + shadow root；</li><li><strong>SSR</strong>：声明式 Shadow DOM 可以输出带 shadow 内容的 HTML；</li><li><strong>安全</strong>：template 不是 sanitizer；插入不可信内容前要消毒；</li><li><strong>性能</strong>：模板只解析一次，克隆比重复 <code>innerHTML</code> 更可控；</li><li><strong>调试</strong>：先看 <code>template.content</code>，不要看 <code>template.childNodes</code>；</li><li><strong>查询</strong>：<code>template.content.querySelector</code>，不要 <code>document.querySelector</code>；</li><li><strong>嵌套</strong>：内层 template 要逐层 <code>content</code> 进入。</li></ul><h2>12. HTML <code>&lt;template&gt;</code> vs 框架里的 template</h2><p><strong>它们不是同一个东西，也不在同一层。</strong></p><ul><li><strong>HTML <code>&lt;template&gt;</code></strong>：浏览器原生元素，内容在 <code>content</code> DocumentFragment 里，惰性，靠 <code>cloneNode</code> + 插入使用；</li><li><strong>Vue / Angular / Svelte / React 的 template</strong>：框架的编译期语法或 JSX，负责数据绑定、组件、指令、响应式，最终生成 DOM。</li></ul><h3>12.1 原生 <code>&lt;template&gt;</code></h3><pre><code class="html">&lt;ul id="list"&gt;&lt;/ul&gt;
+
+&lt;template id="row"&gt;
+  &lt;li class="row"&gt;&lt;span class="name"&gt;&lt;/span&gt;&lt;/li&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  const row = document.getElementById('row').content.cloneNode(true)
+  row.querySelector('.name').textContent = 'Alice'
+  document.getElementById('list').append(row)
+&lt;/script&gt;</code></pre><p>原生 template 不会绑定数据、不会循环、不会响应式；它只是：</p><ol><li>先把静态结构解析成惰性 DOM；</li><li>用的时候 <code>cloneNode(true)</code>；</li><li>手动填数据；</li><li>插入页面。</li></ol><h3>12.2 Vue 的 <code>&lt;template&gt;</code>：编译期语法</h3><p>Vue SFC：</p><pre><code class="vue">&lt;script setup&gt;
+const users = [
+  { id: 1, name: 'Alice' },
+  { id: 2, name: 'Bob' }
+]
+&lt;/script&gt;
+
+&lt;template&gt;
+  &lt;ul&gt;
+    &lt;li v-for="user in users" :key="user.id"&gt;
+      {{ user.name }}
+    &lt;/li&gt;
+  &lt;/ul&gt;
+&lt;/template&gt;</code></pre><p>这个根 <code>&lt;template&gt;</code>：</p><ul><li>在 SFC 编译时被处理，不会作为原生 <code>HTMLTemplateElement</code> 跑到运行时；</li><li><code>v-for</code>、<code>{{ }}</code> 是 Vue 编译器语法；</li><li>数据变化由 Vue 响应式系统更新 DOM；</li><li>没有原生 <code>template.content.cloneNode()</code> 这一层语义。</li></ul><p>Vue 模板语法里的 <code>&lt;template v-if&gt;</code> / <code>&lt;template v-for&gt;</code> 也是编译期的片段/指令容器，不是让你手动 clone 的原生 template；Vue 3 的 <code>&lt;template&gt;</code> 片段编译后不会生成额外的 DOM 节点。</p><h3>12.3 其他框架</h3><table><thead><tr><th>框架</th><th>template 是什么</th><th>和原生 <code>&lt;template&gt;</code> 的关系</th></tr></thead><tbody><tr><td>Vue</td><td>SFC <code>&lt;template&gt;</code> / 模板语法</td><td>编译成 render/DOM；原生 template 另有语义</td></tr><tr><td>Angular</td><td><code>@Component({ template })</code>、<code>&lt;ng-template&gt;</code></td><td>编译器模板；<code>&lt;ng-template&gt;</code> 不是原生 template</td></tr><tr><td>React</td><td>JSX</td><td>不是 HTML template 语法；React 渲染 JSX，不靠原生 template</td></tr><tr><td>Svelte</td><td><code>.svelte</code> 文件里的 markup</td><td>编译成 DOM 操作；不是原生 template</td></tr><tr><td>Lit</td><td><code>html</code> 标签模板字符串</td><td>JS 模板语法；组件内部仍可使用原生 <code>&lt;template&gt;</code></td></tr><tr><td>Web Components</td><td>常用原生 <code>&lt;template&gt;</code> + Shadow DOM</td><td>同一个东西，原生 template 是常见蓝图</td></tr></tbody></table><p>React 里写 <code>&lt;template&gt;</code> 标签通常只是普通元素/自定义元素场景，不是 React 的模板系统；React 的“模板”是 JSX。</p><h3>12.4 框架里的实际用途</h3><p><strong>Vue：SFC 模板是编译语法，原生 template 仍可在自定义元素里用。</strong></p><pre><code class="vue">&lt;template&gt;
+  &lt;ul&gt;
+    &lt;li v-for="user in users" :key="user.id"&gt;{{ user.name }}&lt;/li&gt;
+  &lt;/ul&gt;
+&lt;/template&gt;</code></pre><p>Vue 的 <code>defineCustomElement</code> 可以把组件输出成 Web Component；这时组件内部的模板是 Vue 编译器处理的，不是原生 <code>&lt;template&gt;</code> 的 <code>content</code> 模型：</p><pre><code class="js">import { defineCustomElement } from 'vue'
+
+const MyCard = defineCustomElement({
+  template: `&lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;`
+})
+customElements.define('my-card', MyCard)</code></pre><p><strong>React：React 自己不使用原生 <code>&lt;template&gt;</code> 作为模板系统；需要时可以把原生模板挂进 shadow root。</strong></p><pre><code class="jsx">import { useEffect, useRef } from 'react'
+
+function ShadowCard() {
+  const hostRef = useRef(null)
+
+  useEffect(() =&gt; {
+    const host = hostRef.current
+    const root = host.shadowRoot || host.attachShadow({ mode: 'open' })
+    const tpl = document.getElementById('card-template')
+    root.replaceChildren(tpl.content.cloneNode(true))
+  }, [])
+
+  return &lt;div ref={hostRef} /&gt;
+}</code></pre><p>页面里先准备：</p><pre><code class="html">&lt;template id="card-template"&gt;
+  &lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;
+&lt;/template&gt;</code></pre><p>React StrictMode 下 effect 会跑两次，所以这里复用 <code>host.shadowRoot</code>，并用 <code>replaceChildren</code> 覆盖内容，避免重复 <code>attachShadow</code> 或重复追加。</p><p><strong>Lit / Web Components：组件内部结构常用原生 template，或用 Lit 的 <code>html</code> 模板字符串。</strong></p><pre><code class="js">import { LitElement, html } from 'lit'
+
+class MyCard extends LitElement {
+  render() {
+    return html`&lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;`
+  }
+}
+customElements.define('my-card', MyCard)</code></pre><p>Lit 的 <code>html</code> 是 JS 模板语法，不是原生 <code>&lt;template&gt;</code>；但 Lit 组件默认使用 Shadow DOM，内部可以用原生 <code>&lt;template&gt;</code> 作为静态蓝图。</p><p><strong>Angular：<code>@Component</code> 的 template 是 Angular 编译器语法；需要原生 Shadow DOM 时开 <code>ViewEncapsulation.ShadowDom</code>。</strong></p><pre><code class="ts">import { Component, ViewEncapsulation } from '@angular/core'
+
+@Component({
+  selector: 'app-card',
+  template: `&lt;div class="card"&gt;&lt;ng-content&gt;&lt;/ng-content&gt;&lt;/div&gt;`,
+  encapsulation: ViewEncapsulation.ShadowDom
+})
+export class CardComponent {}</code></pre><p><strong>SSR / Next / Nuxt：声明式 Shadow DOM 可以让服务端直接输出 shadow 内容。</strong></p><pre><code class="html">&lt;my-card&gt;
+  &lt;template shadowrootmode="open"&gt;
+    &lt;style&gt;:host { display: block; }&lt;/style&gt;
+    &lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;
+  &lt;/template&gt;
+  &lt;span&gt;Light content&lt;/span&gt;
+&lt;/my-card&gt;</code></pre><p>这类场景里，浏览器解析到 <code>&lt;template shadowrootmode&gt;</code> 就直接 attach shadow root，减少首屏 FOUC；旧浏览器需要 fallback（客户端 <code>attachShadow</code> 或 polyfill）。</p><h3>12.5 什么时候单独使用原生 <code>&lt;template&gt;</code></h3><p><strong>（1）表格行 / 列表项：结构克隆，数据用 <code>textContent</code> 填。</strong></p><pre><code class="html">&lt;table&gt;
+  &lt;tbody id="rows"&gt;&lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;template id="row-tpl"&gt;
+  &lt;tr&gt;&lt;td class="name"&gt;&lt;/td&gt;&lt;td class="age"&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  const tpl = document.getElementById('row-tpl')
+  const users = [
+    { name: 'Alice', age: 30 },
+    { name: 'Bob', age: 28 }
+  ]
+
+  const frag = document.createDocumentFragment()
+  for (const user of users) {
+    const row = tpl.content.cloneNode(true)
+    row.querySelector('.name').textContent = user.name
+    row.querySelector('.age').textContent = user.age
+    frag.append(row)
+  }
+  document.getElementById('rows').append(frag)
+&lt;/script&gt;</code></pre><p>适用：结构固定、需要保留元素引用、不想拼 HTML 字符串。注意：clone 也有成本，海量列表要实测，不要把它当成万能性能优化。</p><p><strong>（2）弹窗 / 通知：模板只写一次，打开时克隆。</strong></p><pre><code class="html">&lt;dialog id="dlg"&gt;&lt;/dialog&gt;
+
+&lt;template id="dlg-tpl"&gt;
+  &lt;h2 class="title"&gt;&lt;/h2&gt;
+  &lt;p class="body"&gt;&lt;/p&gt;
+  &lt;button type="button" data-close&gt;关闭&lt;/button&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  function openDialog(title, body) {
+    const dlg = document.getElementById('dlg')
+    dlg.replaceChildren(document.getElementById('dlg-tpl').content.cloneNode(true))
+    dlg.querySelector('.title').textContent = title
+    dlg.querySelector('.body').textContent = body
+    dlg.querySelector('[data-close]').onclick = () =&gt; dlg.close()
+    dlg.showModal()
+  }
+
+  openDialog('提示', '这是一条通知')
+&lt;/script&gt;</code></pre><p>适用：toast、确认框、表单弹层等结构固定、内容后填的 UI。注意处理焦点、ESC、<code>aria-*</code>；<code>dialog</code> 的行为和可访问性要单独测。</p><p><strong>（3）惰性片段：把重内容推迟到用户触发。</strong></p><pre><code class="html">&lt;template id="heavy-tpl"&gt;
+  &lt;img src="/heavy.png" alt=""&gt;
+  &lt;script&gt;window.__heavyLoaded = true&lt;/script&gt;
+&lt;/template&gt;
+
+&lt;div id="slot"&gt;&lt;/div&gt;
+&lt;button id="load"&gt;加载&lt;/button&gt;
+
+&lt;script&gt;
+  document.getElementById('load').onclick = () =&gt; {
+    document.getElementById('slot').append(
+      document.getElementById('heavy-tpl').content.cloneNode(true)
+    )
+  }
+&lt;/script&gt;</code></pre><p>图片和脚本在 template 里不会立即请求/执行；插入后才会。注意：插入是不可逆的激活，脚本会执行；不要拿它处理不可信内容。</p><p><strong>（4）自定义元素 + Shadow DOM：原生模板最常见的组件用法。</strong></p><pre><code class="html">&lt;template id="card-tpl"&gt;
+  &lt;style&gt;:host { display: block; } .card { border: 1px solid #ddd; }&lt;/style&gt;
+  &lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;
+&lt;/template&gt;
+
+&lt;script&gt;
+  const tpl = document.getElementById('card-tpl')
+
+  class MyCard extends HTMLElement {
+    connectedCallback() {
+      if (this.shadowRoot) return
+      const root = this.attachShadow({ mode: 'open' })
+      root.append(tpl.content.cloneNode(true))
+    }
+  }
+
+  customElements.define('my-card', MyCard)
+&lt;/script&gt;</code></pre><p>重复连接/移动节点时，<code>connectedCallback</code> 可能再次触发；上面的 <code>if (this.shadowRoot) return</code> 防止重复 append，需要重新渲染时用 <code>replaceChildren</code>。</p><p>适用：设计系统、第三方 widget、微前端隔离。注意：Shadow DOM 隔离样式/DOM，不是 JS 安全边界；open shadow root 仍可被访问。<code>&lt;slot&gt;</code> 只有在 shadow tree 里才参与投影；放进普通 light DOM 时它是 <code>HTMLSlotElement</code>，不会投影 light DOM 子节点。</p><p><strong>（5）SSR + 声明式 Shadow DOM：避免首屏闪一下再挂 shadow。</strong></p><pre><code class="html">&lt;my-card&gt;
+  &lt;template shadowrootmode="open"&gt;
+    &lt;style&gt;:host { display: block; } .card { border: 1px solid #ddd; }&lt;/style&gt;
+    &lt;div class="card"&gt;&lt;slot&gt;&lt;/slot&gt;&lt;/div&gt;
+  &lt;/template&gt;
+  &lt;span&gt;Light content&lt;/span&gt;
+&lt;/my-card&gt;</code></pre><p>适用：服务端渲染 Web Components、设计系统首屏。注意：浏览器支持、Hydration、样式注入顺序。</p><h3>12.6 实际项目里能解决什么</h3><table><thead><tr><th>问题</th><th>方案</th><th>边界</th></tr></thead><tbody><tr><td>表格/列表结构重复，模板字符串难维护</td><td><code>&lt;template&gt;</code> + clone + 填数据</td><td>海量列表要测性能；响应式 UI 用框架</td></tr><tr><td>弹窗/通知结构固定、内容动态</td><td>template 克隆，<code>textContent</code> 填内容</td><td>焦点、ESC、ARIA 要自己处理</td></tr><tr><td>第三方 widget / 设计系统 CSS 污染</td><td>Shadow DOM + template</td><td>不是 JS 隔离；主题用 CSS 变量/<code>::part</code></td></tr><tr><td>SSR 首屏 FOUC、Web Components 样式闪烁</td><td>声明式 Shadow DOM</td><td>浏览器支持与 fallback</td></tr><tr><td>用户内容拼 <code>innerHTML</code> 有 XSS 风险</td><td>template 固定结构 + <code>textContent</code></td><td>template 不消毒；插入脚本仍会执行</td></tr><tr><td>不想用框架，但要组件化</td><td>原生 template + custom element</td><td>状态管理、路由、SSR 要自己补</td></tr></tbody></table><h3>12.7 什么时候用原生 <code>&lt;template&gt;</code></h3><p>适合：</p><ul><li>重复的静态结构，需要克隆多份；</li><li>Web Components / Shadow DOM 的结构蓝图；</li><li>SSR 的声明式 Shadow DOM；</li><li>需要“先解析、后使用”的惰性片段；</li><li>表格行、选项、卡片这类结构固定、数据后填的场景。</li></ul><p>不适合：</p><ul><li>需要响应式数据绑定、组件状态、v-if/v-for 的 UI：用 Vue/Angular/React/Svelte；</li><li>需要被搜索引擎直接当正文的内容：template 内容不在主文档，未插入前不渲染；</li><li>只是写一次、不重复的静态 HTML：直接写 HTML 更简单；</li><li>需要立即执行脚本/加载图片：template 是惰性的，必须插入；</li><li>不可信的用户 HTML：template 不消毒，脚本仍可能在插入后执行。</li></ul><h2>面试题</h2><p><strong>Q1：<code>template.innerHTML</code> 有内容，为什么 <code>template.childNodes.length</code> 是 0？</strong></p><p>答：模板内容不在 template 的 childNodes 里，而是在 <code>template.content</code> 这个 DocumentFragment 里；<code>innerHTML</code> 只是把 content 序列化出来。</p><p><strong>Q2：<code>template.content</code> 在文档里吗？<code>document.querySelector</code> 能找到里面的节点吗？</strong></p><p>答：不在。<code>content.isConnected</code> 是 false，<code>document.body.contains(content)</code> 也是 false；要用 <code>template.content.querySelector</code>。</p><p><strong>Q3：<code>template.content.cloneNode(true)</code> 和直接 append <code>template.content</code> 有什么区别？</strong></p><p>答：<code>cloneNode(true)</code> 生成副本，模板本身保留；直接 append <code>template.content</code> 会把它的子节点移动到目标，<code>content</code> 对象本身还在，但 <code>childNodes</code> 为空，后续没有内容可用。</p><p><strong>Q4：template 里的 <code>&lt;script&gt;</code> 会执行吗？<code>&lt;img&gt;</code> 会请求吗？</strong></p><p>答：在 template 里不会；克隆并插入主文档后会执行/请求。template 是惰性容器，不是安全消毒器。</p><p><strong>Q5：<code>&lt;template&gt;</code> 和 <code>&lt;script type="text/template"&gt;</code> 有什么区别？</strong></p><p>答：template 的内容被解析成 DOM，放在 <code>content</code>；script 的内容只是文本，<code>textContent</code> 是原始字符串，没有 <code>content</code>，也不会生成 DOM 节点。</p><p><strong>Q6：HTML 的 <code>&lt;template&gt;</code> 和 Vue 的 <code>&lt;template&gt;</code> 有什么区别？</strong></p><p>答：HTML 是浏览器原生惰性 DOM 容器，内容在 <code>content</code>，靠 <code>cloneNode</code> 使用；Vue 的 <code>&lt;template&gt;</code> 是编译期模板语法/片段容器，最终编译成 render/DOM，有 <code>v-if</code>、<code>v-for</code>、插值等框架语义，不是原生 <code>content</code> 模型。</p><p><strong>Q7：原生 <code>&lt;template&gt;</code> 什么时候用？</strong></p><p>答：重复静态结构、Web Components/Shadow DOM、声明式 Shadow DOM、需要惰性片段时用；需要响应式/数据绑定/SEO 正文时，用普通 DOM 或框架模板，不要用原生 template。</p><p><strong>Q8：把 <code>template.content</code> 里的节点拿出来，单独 append 到页面，会激活吗？</strong></p><p>答：会。不一定要先克隆；把子节点移动到主文档或已连接的 shadow root 后，它就会连接文档，触发自定义元素升级、资源加载和脚本执行。</p><p><strong>Q9：<code>template.content.querySelector</code> 和 <code>document.querySelector</code> 有什么区别？</strong></p><p>答：前者只在 template 的 content DocumentFragment 子树里查；后者查主文档树。Shadow DOM 里的节点还要用 <code>shadowRoot.querySelector</code>，<code>document.querySelector</code> 查不到。</p><h2>下篇预告</h2><p>下一卷聊 <strong>HTMLCollection 和 NodeList 到底差在哪</strong>：为什么 <code>querySelectorAll</code> 返回静态 NodeList，<code>getElementsByClassName</code> 返回动态 HTMLCollection；<code>forEach</code>、<code>map</code>、<code>length</code> 和 live 集合的坑。</p><hr/><p><strong>参考资料</strong></p><ol><li>WHATWG HTML Standard — The <code>template</code> element：<a href="https://link.segmentfault.com/?enc=%2BRS9cgLCN837d0xxvTOp%2BA%3D%3D.RbgdnemegiAH%2BRogFKHNh243zsAOlUn404%2B2irwlGSFsW8ncQ%2FlLJ40VmDd8yi16nrnu9cBuk3%2FjOqJJfPg1LWE0GLQkeQKNbm3iKtDNgxY%3D" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/scripting.html#the-tem...</a></li><li>WHATWG HTML Standard — Template contents：<a href="https://link.segmentfault.com/?enc=ZJ9Ls2eRRXO8d39GZLJUKA%3D%3D.jdxSV6jDYke01Qhzhf67m21y9D5RmONdLZwimFbqb8O7MmHLxwFrDwzfkALfgqWPsw0NIGcUKPGjgKw%2BU4by9jdAYNeLaV4HuzYs8FJOZEU%3D" rel="nofollow" target="_blank">https://html.spec.whatwg.org/multipage/scripting.html#templat...</a></li><li>MDN — <code>&lt;template&gt;</code>：<a href="https://link.segmentfault.com/?enc=9w1LbSrv1qxDydpxOAM%2Fkw%3D%3D.U%2B7zMlnO%2B%2FwZen77C5dE%2FqVRr0DVJZ1nQBnU1gb1qBwFWgFVaFViiXOMAcALsCu4cRCL%2FsEUvJ%2FXr6c7x%2BnZpKxWLsfapdUejVSvu1UAXDs%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/E...</a></li><li>MDN — <code>HTMLTemplateElement.content</code>：<a href="https://link.segmentfault.com/?enc=44uKFVL%2BOok%2BUUEOMalsxg%3D%3D.GWJunuRLaegLz8BCebF%2B81GdH5ShDBs7Fa8Z8KIeLjXq1eOxNwUsp0NcPs2tRyZo%2BN4NUvT4hN2PzByooukHAwLBAdTTlCjvvcN7qDBXIH4%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/HTMLTemplate...</a></li><li>MDN — Declarative Shadow DOM：<a href="https://link.segmentfault.com/?enc=ZDPk2cHtcYhAo5aiY1un3g%3D%3D.n6JD%2BtyliQKchd1w4HMsHrURv8rIKTtfvqaz0fvKjQwc%2BxMBZn39HSvOF27dIbn7jW86DLGMK1W7ONXsb5wiwHVFEzDl%2F7bewEuDk0tG1YtZF43M3emz8T430b9HE%2Fu6gqb8cLyTIbyO1llYcDkSAg%3D%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/E...</a></li><li>MDN — <code>DocumentFragment</code>：<a href="https://link.segmentfault.com/?enc=DlpVj56XjhUhviykEAeOKg%3D%3D.QHdRuOOO1u8ZEzt1iLEsRRkW5p2GUgROpi5COo7502nQhrouF10Hc5DUmWXelVzFMGUwqMGHGIosRMEUwM7MsQCLdqRcPA20wVAngg0o1q8%3D" rel="nofollow" target="_blank">https://developer.mozilla.org/en-US/docs/Web/API/DocumentFrag...</a></li></ol>]]></description></item><item>    <title><![CDATA[LoRaWAN 频段怎么选？CN470、EU868、US915、AS923 对比与选型 门思科技 ]]></title>    <link>https://segmentfault.com/a/1190000048466600</link>    <guid>https://segmentfault.com/a/1190000048466600</guid>    <pubDate>2026-12-16 13:03:40</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <blockquote>选频段不是挑性能，而是先看你在哪个国家——频段由法规划定，设备硬件也按频段锁死，买错了软件改不回来。中国用 CN470，欧洲用 EU868，北美用 US915，亚洲多数国家用 AS923；先按地区定频段，再按场景规划信道，最后确认网关和终端型号支持该频段。频段一旦选错，覆盖、容量、合规三件事会同时出问题。</blockquote><p>这是选型与实战线里最容易被跳过、却最不该跳过的决定。很多人挑网关先看价格、看通道数、看开源不开源，却把频段留到下单那一刻才想起来——那时硬件已经定型，换频段意味着换设备。</p><p>频段为什么这么"硬"？因为它同时踩着三条线：​<strong>法规</strong>​（用什么频率是国家的法律决定的）、​<strong>硬件</strong>​（射频前端按频段设计，不能靠固件改）、​<strong>生态</strong>​（当地网络服务器和运营商围绕特定频段建设）。这三条线都不是选完网关再补的，而是选网关的前提。</p><p>这一期把频段这件事讲成一张能照着选的表：先给一眼选的结论，再逐频段拆开看差异，然后讲频段怎么影响你能传多远、能带多少，最后落到合法性、多区域部署和下单检查清单。</p><p>照例先划边界，免得和前面的文章撞车：</p><ul><li>​<strong>CN470 的政策细节</strong>​——52 号公告、1 秒红线、66 个电力占用信道——第 12 期《CN470 频段政策解读》已经讲透，本期只在选型语境里引用结论；</li><li>​<strong>Regional Parameters 的协议原理</strong>​——为什么 CN470 有 96 个信道、EU868 只有几个、DR 表怎么映射——第 9 期《Regional Parameters》已详述，本期只把结论当选型依据；</li><li>​<strong>GD6 的具体型号</strong>​——GD614 支持什么、GD618 支持什么——属产品选型，本期只引用硬件事实，不展开型号对比；</li><li>​<strong>覆盖距离和天线</strong>​——第 54 期讲估算、第 26 期讲天线，本期只讲"频段这一项"对距离的影响。</li></ul><p>本期只回答一个问题：<strong>在你所在的地区和场景，该选哪个频段，以及为什么这个决定必须在买设备之前做。</strong></p><h2>一、一眼选表：四大频段怎么对号入座</h2><blockquote>按地区选频段几乎是一一对应的——中国大陆 CN470（470–510 MHz）、欧洲 EU868（863–870 MHz）、北美 US915（902–928 MHz）、亚洲多数国家 AS923（920–925 MHz 附近，按国家分 AS923-1 至 4）。不确定时，先查国家的 Regional Parameters 映射表，不要凭"都是 Sub-GHz"猜。</blockquote><table><thead><tr><th>你的部署地区</th><th>首选频段</th><th>频率范围</th><th>一句话特征</th></tr></thead><tbody><tr><td>中国大陆</td><td>CN470</td><td>470–510 MHz</td><td>带宽最宽、功率最高、无占空比限制</td></tr><tr><td>欧洲 / 英国 / 中东部分</td><td>EU868</td><td>863–870 MHz</td><td>频点少、1% 占空比、CE 认证</td></tr><tr><td>北美（美加澳部分）</td><td>US915</td><td>902–928 MHz</td><td>64+8 信道、FHSS 跳频、FCC 认证</td></tr><tr><td>亚洲（日韩新马泰印等）</td><td>AS923</td><td>920–925 MHz 附近</td><td>按国家分 4 个子变体，选前先查映射</td></tr><tr><td>澳大利亚 / 新西兰</td><td>AU915</td><td>915–928 MHz</td><td>结构近似 US915</td></tr><tr><td>中国（备用 / 短距）</td><td>EU433 / CN779</td><td>433 / 779 MHz</td><td>带宽极窄或备用，特殊场景才用</td></tr></tbody></table><p>这张表最该记住的是第一列：<strong>频段首先是 geo（地区）问题，其次才是技术（性能）问题。</strong> 一个在中国买的法律合规设备，拿到欧洲就是非法的——不是因为设备差，而是它的射频参数踩了别国的法规红线。</p><p>还有一句要记住的是 AS923 那一行："按国家分 4 个子变体"不是细节，是硬约束。AS923 在不同国家映射到 AS923-1 至 AS923-4， uplinks 的下行频率、信道掩码都不同。选 AS923 之前必须先确定用哪个 Regional Parameters 修订版本，再查该版本的国家映射表，把国家 → 子变体对上。历史映射会随法规更新，不能拿旧资料当永久默认值。</p><h2>二、为什么频段是第一个决定，不是配置细节</h2><blockquote>频段不能靠软件改——射频前端、滤波器、天线都按频段设计，GD6 这类网关的区域标准来自出厂配置，网页改不了。所以频段是买设备之前的第一个决定，选错等于整批设备报废，不是"改个参数"能补救的。</blockquote><p>很多人把频段当成"像 Wi-Fi 信道一样到时候选一下"的配置项，这是最危险的误解。LoRaWAN 的频段差异，比 Wi-Fi 的 2.4G / 5G 差异更根本：</p><p><strong>第一，硬件层面锁死。</strong> 网关的射频前端、SAW 滤波器、天线匹配都围绕特定频段设计。GD6 的配置说明书写得很清楚：区域标准来自出厂配置，不能通过网页更改，也不能靠改页面把一个频段的硬件变成另一个频段。终端同样如此——一个 CN470 的传感器，拿到 EU868 的环境里频点完全对不上，根本入不了网。</p><p><strong>第二，法规层面锁定。</strong> 你用什么频率不是自己说了算，是所在国的频谱管理机构说了算。中国的 CN470 属于"民用计量仪表"类别，受工信部 52 号公告约束；欧洲的 EU868 是 SRD 频段，受 ETSI 规则约束。用错频段，轻则设备被认定不合规、无法销售，重则干扰已有业务（比如中国电力占用的那些信道）。</p><p><strong>第三，生态层面跟随。</strong> 当地的公网覆盖、网络服务器预设、运营商套餐都围绕特定频段。你在一个只有 EU868 公网覆盖的地区硬上 CN470 设备，就等于放弃了所有现成的公网资源，只能自己搭私有网络。</p><p>把这三条合起来看就明白了：<strong>频段决定硬件、硬件决定设备、设备决定生态。</strong> 这是一条单向的链，顺序反了就要付代价。所以正确的顺序永远是：先定地区和频段 → 再选支持该频段的网关和终端 → 最后规划信道和覆盖。</p><h2>三、四大频段逐个拆开看</h2><blockquote>CN470 用 40 MHz 带宽、96 个上行信道、17 dBm ERP，几乎没有占空比限制，是规格上最"宽松"的频段；EU868 只有约 7 MHz、3 个默认信道、14 dBm ERP、1% 占空比；US915 有 26 MHz、64+8 信道、走 FHSS 跳频；AS923 频段带宽随子变体变化，必须先定国家变体。</blockquote><h3>3.1 CN470：中国的主力频段</h3><p>CN470 覆盖 470–510 MHz，拥有 40 MHz 可用带宽，是 EU868 的近 6 倍。按 RP002-1.0.5，它有 96 个上行信道（470.3–489.3 MHz，125 kHz 带宽，200 kHz 步进）。带宽充裕带来的直接好处是：可以划分大量子频段，设备有更多频率选择，冲突概率低，也没有占空比限制。</p><p>功率上，CN470 的最大 ERP 是 17 dBm（50 mW），换算成 EIRP 约 19.15 dBm。它比 EU868 的 14 dBm 高 3 dB，理论上同等条件下通信距离约远 1.4 倍。</p><p>但 CN470 有两个中国特有的工程约束，选型时必须确认网关已经处理好：</p><ul><li>​<strong>1 秒红线</strong>​：单次发射不能超过 1 秒。SF12 / 125 kHz 发 11 字节就要 1155 ms，已经违规——所以 RP002-1.0.5 把 CN470 的 DR0 最大载荷收紧到 15 字节。</li><li>​<strong>电力占用信道</strong>​：96 个上行信道里有 66 个（序号 6–38、45–77）主要由中国电力使用。出厂默认开着全部 96 个信道的网关，会在约 69% 的频段上遇到干扰。合规的 CN470 网关必须默认关闭这些信道、默认开启 CAD 信道检测。</li></ul><p>这两条的详细原理见第 12 期，这里只强调选型动作：<strong>在中国买网关，要确认它的 CN470 配置是"开箱即合规"的，而不是让你自己去关信道。</strong></p><h3>3.2 EU868：欧洲的紧凑频段</h3><p>EU868 覆盖 863–870 MHz，只有约 7 MHz 带宽。标准定义了 3 个所有设备入网时必须支持的默认上行信道：868.10、868.30、868.50 MHz。网络服务器可以额外定义信道，但受限于带宽和占用周期，扩展空间有限。</p><p>EU868 的两个硬约束是：</p><ul><li>​<strong>1% 占空比</strong>​：设备在每个子频段内，每小时累计发射时间不能超过 36 秒。这直接限制了上报频率。</li><li>​<strong>14 dBm ERP（25 mW）</strong>​：比 CN470 低 3 dB，链路预算要预留余量。部分子频段还要求 LBT（先听后说）。</li></ul><p>EU868 的数据速率表比 CN470 多两档——DR6（SF7 / 250 kHz）和 DR7（FSK），这两档 CN470 没有。对选型的含义是：EU868 场景要更依赖 ADR 尽快把设备从高 SF 切到低 SF，缩短空中时间，才能在占空比限制下跑更多数据。</p><h3>3.3 US915：北美的跳频频段</h3><p>US915 覆盖 902–928 MHz，约 26 MHz 带宽，采用 64 个上行信道 + 8 个下行信道的信道结构，并走 FHSS（跳频扩频）。跳频是北美 ISM 频段的强制要求，设备不能在单一信道上长时间停留。</p><p>对选型来说，US915 的关键动作是​<strong>匹配子频段（Sub-band）和信道掩码</strong>​。US915 把 64 个上行信道分成多个 8 信道的子频段，网关和终端必须约定使用哪一组，否则收不到。这点和 CN470 的"信道计划类型"类似——都不能只写频段名，要写清子频段。</p><p>认证方面，北美走 FCC Part 15，认证成本约 5000–20000 美元（约 3.4 万–13.4 万元人民币，按 1 USD≈6.71 换算）。</p><h3>3.4 AS923：亚洲的"多变体"频段</h3><p>AS923 覆盖 920–925 MHz 附近，被亚洲多数国家采用——但它不是一个单一配置，而是分成 AS923-1 至 AS923-4 四个子变体，不同国家映射到不同变体。</p><p>这是最容易踩坑的频段：同样是"AS923 网关"，在日本、新加坡、泰国、印度可能需要不同的下行频率和信道掩码。选型动作有两步：</p><ol><li>先确定用哪个 Regional Parameters 修订版本（如 RP002-1.0.5）；</li><li>再查该版本的 Country Cross Reference Table，把国家映射到具体子变体（例如 RP002-1.0.5 把以色列 IL 映射到 AS923-4）。</li></ol><p>国家法规和联盟表会更新，历史映射不能当永久默认值。<strong>买 AS923 设备前，一定让供应商明确告诉你支持哪个子变体、能否切换。</strong></p><h2>四、频段怎么影响你能传多远、能带多少</h2><blockquote>低频段传得更远——同样条件下 470 MHz 比 915 MHz 每公里少损耗约 5.8 dB（1 公里处 85.9 dB 对 91.7 dB），这也是 CN470 项目覆盖常常比 US915 漂亮的原因；但频段对"能带多少设备"的影响主要通过带宽和占空比实现，带宽越宽、限制越少，可承载的上报越多。</blockquote><p>频段对覆盖的影响，本质是频率越低、自由空间损耗越小。这不是设备好坏，是物理规律。</p><p>​<strong>在距离上</strong>​：470 MHz 相对 915 MHz 的低频优势，加上 CN470 更高的功率上限（17 dBm 对部分 915 频段的限制），让中国和欧洲的低频方案在同等环境下往往比北美高频方案传得更远。第 54 期讲过，真正定距离的还有路径损耗指数 n 和 SF，频段只是其中一个变量——但它是​<strong>先天变量</strong>​，换设备也换不掉。</p><p>​<strong>在容量上</strong>​：频段通过带宽和占空比影响一个网络能承载多少上报。CN470 有 40 MHz 带宽、无占空比限制、96 个信道可以分散设备，容量空间大；EU868 只有 7 MHz、1% 占空比，设备上报频率被严格限制，同样的网关能服务的设备数和数据量都更受限。US915 靠 64 个信道加跳频分散负载，容量表现也不错。</p><p>​<strong>在天线尺寸上</strong>​：频率越低，天线越长。470 MHz 的半波振子天线明显比 915 MHz 的长，这在小型化终端上是实际的设计约束——选频段时也要考虑终端能做多小。</p><p>一句话总结：<strong>频段对覆盖和容量的影响是"底层参数级"的，后期靠加网关、调 SF 只能部分补偿，选对频段等于一开始就把底层参数选对了。</strong></p><h2>五、合法性、认证与型号核准</h2><blockquote>频段选错的严重后果是设备不合规——网关和终端要在目标市场合法部署，必须通过当地认证：中国 SRRC、欧洲 CE-RED、北美 FCC Part 15。认证绑定"厂商 + 型号 + 频段 + 射频链路"，不能因为设计开源就复用别人的认证。</blockquote><p>选型时，"这个频段在中国/欧洲合法吗"是必须回答的问题。答案通常是"合法，但有条件"：</p><ul><li>​<strong>中国</strong>​：CN470 属"民用计量仪表"类别，依工信部 52 号公告，合法但有 1 秒红线、电力信道避让、50 mW ERP 上限等约束，设备需 SRRC 型号核准。</li><li>​<strong>欧洲</strong>​：EU868 是 SRD 频段，合法但受 ETSI 占空比 / LBT 约束，设备需 CE-RED 认证。</li><li>​<strong>北美</strong>​：US915 属 ISM 频段，设备需 FCC Part 15 认证。</li><li>​<strong>亚洲</strong>​：AS923 各国法规不同，除频段合规外，还要符合当地无线电型号核准。</li></ul><p>认证成本要进预算（金额为公开报价区间，按 1 USD≈6.71、1 EUR≈7.88 换算）：</p><ul><li>CE-RED：约 5000–15000 欧元（约 3.9 万–11.8 万元人民币）</li><li>FCC Part 15：约 5000–20000 美元（约 3.4 万–13.4 万元人民币）</li><li>中国 SRRC：约 3 万–8 万元人民币 / 型号 / 频段</li></ul><p>关键的选型提醒：​<strong>认证是绑定具体型号的</strong>​。换一个频段版本、改一次射频链路，就要重新做认证。所以"一个型号打天下"在 LoRaWAN 上行不通——正规厂商都是按区域出不同型号（比如 GD614 对应 400 MHz 级、GD618 对应 800 MHz 级）。</p><h2>六、多区域部署：一套硬件还是多套</h2><blockquote>跨国部署不能指望一套设备通吃——同一家公司在中国用 CN470、在欧洲用 EU868、在北美用 US915，需要按区域备不同型号的网关和终端，并在网络服务器上分别配置区域参数。唯一能复用的是上层应用和数据平台。</blockquote><p>如果项目横跨多个地区，频段规划要提前做，不能等项目落地才发现设备不通用。实践中有三层策略：</p><p><strong>第一层，硬件分型号。</strong> 射频硬件决定频段，所以按区域备货是必然的。ManThink 自己的传感器产品线就是按区域出型号——同一款温湿度传感器有 CN470、EU868、EU433、AS923、AU915、US902 多个版本，用型号编码区分。网关同理，GD614（400 MHz 级）和 GD618（800 MHz 级）覆盖不同频段。</p><p><strong>第二层，固件分区域配置。</strong> 就算硬件支持某频段，入网时也要加载对应区域的信道计划、DR 表、功率限制。一个 CN470 的设备拿到欧洲，即使硬件恰好支持 868 MHz，固件配置不对也入不了网。</p><p><strong>第三层，平台统一。</strong> 好消息是频段差异主要在网络层，上层应用、数据模型和平台可以统一。ThinkLink 这类平台支持多区域参数配置，能在一个平台下管理不同频段的网关和设备——所以规划的重点是"设备层分区、平台层统一"。</p><p>一句话：<strong>按区域备硬件、按区域配固件、在平台层收口。</strong> 这三步做到，多区域部署就不会乱。</p><h2>七、五个常见误区</h2><blockquote>频段选择最常见的五个坑——以为频段能软件改、以为"ISM 频段全球通用"、以为只看频段名就够（忽略子频段/子变体）、以为频段只影响距离不影响容量、以为开源设备可以免认证。这五个坑每一个都能让项目返工。</blockquote><p><strong>误区一：频段可以像 Wi-Fi 信道一样改。</strong> 不能。硬件按频段设计，区域标准来自出厂配置，改不了。买之前定死。</p><p><strong>误区二：CN470 是 ISM 频段，所以全球合规。</strong> 错。ISM 只是"工业科学医疗"用途的频段划分，具体频率、功率、占空比各国不同。CN470 是中国的频段，拿到欧洲不合规。</p><p><strong>误区三：写了 AS923 / US915 就够了。</strong> 不够。AS923 要定 AS923-1 至 4 哪个变体，US915 要定子频段和信道掩码，CN470 要定信道计划类型。只写频段名，设备很可能对不上。</p><p><strong>误区四：频段只影响距离。</strong> 不只。它通过带宽和占空比影响容量，通过频率影响天线尺寸，通过法规影响认证成本。频段是底层参数，牵一发动全身。</p><p><strong>误区五：开源硬件可以免认证。</strong> 不能。认证绑定"厂商 + 型号 + 射频链路"，开源设计不自动继承别人的认证。做自有品牌或出口，认证费用每次都要重新花。</p><h2>八、下单前的检查清单</h2><p>把这一期收敛成一张下单前能直接用的清单：</p><ul><li>[ ] 已按部署地区确定了唯一的目标频段；</li><li>[ ] 确认该频段在当地合法，且设备有对应认证（SRRC / CE-RED / FCC）；</li><li>[ ] 确认网关和终端型号支持该频段，且区域标准来自正确的出厂配置；</li><li>[ ] CN470：确认默认关闭 6–38、45–77 电力信道、默认开 CAD、符合 1 秒红线与 50 mW ERP；</li><li>[ ] EU868：确认 1% 占空比与 14 dBm ERP 约束已纳入上报频率设计；</li><li>[ ] US915：确认子频段与 64+8 信道掩码匹配；</li><li>[ ] AS923：确认具体子变体（AS923-1 至 4）与国家映射表一致；</li><li>[ ] 确认链路预算已按该频段的频率与功率上限重算，余量大于 10 dB；</li><li>[ ] 多区域项目：确认按区域分型号、按区域配固件、平台层统一；</li><li>[ ] 认证费用（若做自有品牌或出口）已进预算，汇率已注明；</li><li>[ ] 确认供应商能提供该频段的合规配置说明，而不是让你自己调。</li></ul><p>频段这件事，最贵的不是选错某一个参数，而是把"地区决定频段、频段决定硬件"这条链搞反，等到设备到货才发现用不了。把地区定死、把频段选对、把型号确认，这一关就过了。</p><hr/><p><em>本文是 LoRaWAN 选型与实战系列第 55 期。CN470 政策细节见第 12 期，Regional Parameters 协议原理见第 9 期，GD6 型号选型见产品篇，覆盖距离估算见第 54 期，天线选型见第 26 期。文中频段参数与认证报价为多来源公开资料交叉参考值，实际项目请以目标国家最新法规与设备认证文件为准。</em></p>]]></description></item><item>    <title><![CDATA[多模型切换时，如何避免任务状态丢失 TensorAxis ]]></title>    <link>https://segmentfault.com/a/1190000048466634</link>    <guid>https://segmentfault.com/a/1190000048466634</guid>    <pubDate>2026-12-16 13:02:51</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>问题不在备用模型，而在接力方式</h2><p>一次主模型超时后，系统自动切到备用模型。接口返回成功，任务页也显示完成，但用户打开结果发现：前面确认过的表格结构没了，已经生成的段落重复出现，最后两条建议还超出了限制。</p><p>排查后发现，切换时代码只带走了最后一轮问题，没有带走任务状态。备用模型不是接着做，而是重新猜了一遍。</p><h2>把状态拆成三类</h2><ol><li><strong>用户约束</strong>：目标、格式、字段、不可违反的限制。切换时必须原样保留。</li><li><strong>已完成产物</strong>：解析结果、中间数据、已生成片段。能传递就传递，避免重复计算。</li><li><strong>临时推理</strong>：模型内部的思考过程。通常可以丢弃，不必塞进下一个上下文。</li></ol><p>分类清楚后，切换逻辑就不会把所有聊天记录一股脑复制过去。</p><h2>用任务快照接棒</h2><p>每次调用前维护一份简短快照：</p><pre><code class="text">task_goal: 用户要完成什么
+constraints: 必须满足的约束
+completed_steps: 已完成步骤
+artifacts: 可复用的中间产物
+last_error: 上次失败原因
+next_action: 当前只让模型做什么</code></pre><p>备用模型先读快照，再执行 next_action。这样即使两个模型的上下文窗口不同，任务也不会从零开始。</p><h2>重试边界同样重要</h2><p>参数错误、鉴权失败、内容策略拦截，不属于换模型能解决的问题。超时、限流、短时服务不可用，才考虑切换。还要限制总重试次数和总等待时间；超过边界就返回明确状态，并保留已完成产物。</p><h2>验收清单</h2><ul><li>主模型超时，任务能否从失败步骤继续？</li><li>备用模型上下文更短，输出格式是否仍一致？</li><li>连续失败后，用户能否看到明确状态和已保存成果？</li></ul><p>多模型容灾的价值，不是让系统永不报错，而是让故障发生时，用户已经完成的工作不丢、当前状态说得清、下一步知道怎么走。</p><p>本文由 AI 辅助生成，作者：TensorAxis。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466636" alt="多模型切换任务状态接棒" title="多模型切换任务状态接棒"/></p>]]></description></item><item>    <title><![CDATA[让 AI 做根因分析之前，先问它能看到什么 艾拓先锋长河 ]]></title>    <link>https://segmentfault.com/a/1190000048466644</link>    <guid>https://segmentfault.com/a/1190000048466644</guid>    <pubDate>2026-12-16 13:02:10</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p><strong>作者：长河（曹坤良） 艾拓先锋论坛资深讲师</strong></p><p>设想这么个场景：一家企业的线上业务突然变慢，用户提交订单老得等半天。应用团队一看监控，接口响应时间上去了；数据库团队看到部分查询变慢；云平台那边，有台主机的资源使用率也在波动。</p><p>这时，把告警和日志交给 AI，让它分析故障原因，看起来是很自然的选择。但如果 AI 只能看到应用日志，看不到数据库的等待事件，也不知道应用依赖了哪些外部服务，它给出的结论能有多可靠？如果它读到的系统拓扑还是半年前的，最近一次迁移后的依赖关系没有更新，分析又会偏到哪里去？</p><p>这些问题在讨论 AI 辅助运维时，经常被模型能力的讨论盖过去。大家关心 AI 会不会分析日志、能不能调用工具、回答得够不够快，我更关心的是它究竟拿到了什么信息，又有哪些信息它根本看不到。</p><p>这次讲 ITIL 5 Foundation 课程时，我谈到事件管理中的智能化工具。AI 可以结合知识库、监控、日志、SOP 和配置管理信息辅助分析故障，速度上比人工有优势。但这个速度要建立在能拿到相关信息的基础上。拿不到的数据，再聪明的模型也没法凭空核实。</p><p><strong>一笔订单变慢，AI 能看到几层</strong></p><p>回到前面的假设，订单接口响应变慢，原因可能在应用代码，也可能在数据库、网络、下游接口或云资源。只凭“数据库查询慢”这一个现象，还不能认定数据库就是根因。应用突然发起大量重复查询，会让数据库变慢；数据库存储出现等待，也会让应用接口跟着变慢。两种情况下监控画面差不多，处理方向完全不同。</p><p>如果 AI 能看到订单请求的时间范围、应用调用记录、数据库等待信息和近期变更记录，它判断先后关系的材料就多一些。要是还知道订单服务依赖哪些数据库实例、消息队列和外部接口，排查范围也能收窄到有关的组件。</p><p>但企业的系统往往跨越多个团队，应用团队能看自己的日志，不代表能登录数据库服务器；数据库跑在云平台上，底层资源归另一个团队管。有些外部服务只能通过供应商提供的状态页面或接口查看，主机登录权限根本没有。</p><p>课堂上我展示过一个系统拓扑的样例：业务系统向下依赖应用和数据库，应用又运行在云主机及其下层资源上。人可以沿着这张图追踪依赖，AI 拿到可靠的配置关系后也能照着排查。但当它走到无权访问的中间件或云资源时，就只能停在那里。跟它说一句“请继续分析”，消不掉权限这道边界。</p><p>这不等于说要把所有系统的最高权限都交给 AI，很多时候，故障分析只需要有范围限制的只读数据，或者由资源管理团队提供监控摘要和查询接口。要先谈清楚的是：哪些信息对判断有用，谁有权提供，AI 能看到多细，访问记录由谁审查。敏感数据还要控制范围，不能因为图分析方便，就把用户信息和密钥无差别地送进模型。</p><p><strong>少一块信息，结论就可能拐弯</strong></p><p>日志不全，问题比较直观，比如订单接口报错，却缺少调用下游服务的记录，AI 也许只能发现接口超时，判断不了超时发生在应用内部还是等待外部响应。这时候合理的输出应该是“现有证据不足”，列出需要补充的调用记录，而不是编一个完整的原因出来。</p><p>信息过时更难发现，知识库里躺着一篇旧故障记录，症状和当前故障相似，处理办法是重启某个服务。AI 检索到它，可能照搬这个建议。但系统架构已经调整过，当前症状来自另一条调用路径，旧办法就未必适用了。有些故障记录只写了处理结果，根本没有确认过原因，引用这种记录时更要小心。我给老师们讲《AI 治理》的证据质量，要把适用环境和更新时间一起核对，检索到了历史记录，还不等于找到了本次故障的答案。</p><p>SOP 也是同样的问题，它能告诉团队某类情况通常怎么检查，但适用版本、执行条件、最近有没有更新过，都会影响它能不能用在当前系统上。让 AI 在答案里标出所引用文档的名称、版本或更新时间，工程师才有机会判断它用的是不是适用资料。</p><p>还有一种情况：信息都在，但被错误地关联了起来。同一时段冒出来的告警可能很多，主机资源波动、数据库查询变慢、应用超时都发生在几分钟之内。时间接近只能作为调查线索，证明不了谁导致了谁。主机指标升高可能是原因，也可能只是大量重试带来的结果。</p><p>时间本身也要核对，不同系统用的时区、时钟同步情况、日志采集延迟都可能影响先后顺序。应用日志要是比数据库日志快几分钟，AI 按显示时间拼出来的故事可能非常通顺，因果方向却是反的。对关键证据，团队要确认时间来源和采集延迟；确认不了，就把这个不确定性写出来。</p><p><img width="723" height="366" referrerpolicy="no-referrer" src="/img/bVdrwyd" alt="" title=""/></p><p><strong>CMDB 用不必完美，关系要可信</strong></p><p>配置管理数据库，也就是 CMDB，经常被当成一份设备清单。对故障分析来说，光知道有多少台服务器不够。分析订单服务时，更有用的是知道它当前用哪个数据库实例、部署在哪些运行环境、调用了哪些重要服务，这些关系又由谁维护。</p><p>假如 CMDB 里记录订单服务用数据库 A，实际迁移后已经改成数据库 B，AI 沿着旧关系往下查，就可能反复检查 A，漏掉该看的 B。反过来，关系压根没记录的话，AI 即使看到了 B 的异常，也判断不出它跟订单服务有没有关系。</p><p>所以配置关系的价值不在画出一张好看的拓扑图，而在图上的关系能不能用于当前的判断。关系什么时候确认过，来自自动发现、人工登记还是别的系统，最近有没有迁移或变更，这些都要留着。对不确定的关系，标一句“待验证”，比让 AI 把它当成事实有用得多。</p><p>我不建议等整个企业的 CMDB 完善了才开始用 AI，这个目标现实中可能多年也做不完。可以先选一条业务范围清楚的服务，把跟它有关的关键依赖摸清楚，覆盖不到的地方标出来。分析结果限定在已覆盖的范围内；故障一旦可能落在范围之外，就去找相关团队补信息，而不是让 AI 替缺失的拓扑下结论。</p><p>自动发现能帮忙更新一部分关系，但也有边界，网络连接不一定等于关键业务依赖，偶尔调用一次的接口，也未必和当前故障有关。发现结果还是要结合配置、业务用途和系统负责人的意见来确认。</p><p><strong>拿证据出来，再谈下一步</strong></p><p>我希望看到的根因分析结果，是一组能让工程师继续核查的信息：故障影响了什么，AI 在什么时间范围内看到了哪些异常，这些异常来自哪些日志或指标，它依据什么认为它们有关，还缺哪些重要信息。</p><p>拿前面假设的订单故障来说，AI 可以提出一种待验证的判断：订单服务超时与数据库等待增加存在时间上的关联。然后列出支持这个判断的应用调用记录和数据库指标，同时说清楚自己看不到存储层监控，也没拿到最近的数据库变更记录。这样的结果哪怕还没找到根因，也能帮工程师决定下一步向谁取证。</p><p>工程师接下来要检验的是因果，核对异常出现的先后顺序，看受影响和没受影响的实例有什么差异，检查近期变更与故障范围对不对得上；必要时在受控条件下复现，或者用其他证据排除候选原因。某个指标恢复后业务也跟着恢复，是一条有价值的线索，但同一时间如果还做了别的操作，就不能只凭同时恢复断定原因。</p><p>恢复服务和确认根因，时间要求本来就不一样，业务中断时，团队可能先按批准的预案切换或回退，让服务尽快恢复；事后再分析，可能发现最初的判断只是一个有效的处置方向，而不是最终的根因。记录里要把“已经观察到的事实”“当前假设”和“已验证的结论”分开，免得临时判断转述几次就变成了确定事实。</p><p>AI 建议重启、回退或修改配置时，执不执行还是要结合影响范围、操作权限和现有的变更或应急处置规则来判断。分析工具能给出建议，不等于它已经验证了操作安全。尤其在证据不足的时候，一条听起来耳熟的历史处置办法，也可能掩盖现场情况的差异。</p><p><strong>从一条服务开始，把缺口记下来</strong></p><p>想做这件事，我建议先挑一条团队熟悉、故障记录相对完整的业务服务。选的时候注意两点：应用日志和基本监控要拿得到，还要找得到愿意参与验证的系统负责人。不要一上来就要求 AI 覆盖所有业务、自动给出所有故障的根因。</p><p>先拿一批已经处理过的事件做回顾。把当时拿得到的告警、日志、知识文章和配置关系交给 AI，让它列出候选原因和证据，再跟事后验证过的记录比较。这里有个细节要留意：不要把事后才知道的根因提前放进输入材料，否则测出来的效果会虚高。历史记录本身没有确认过根因的，也不能拿它当标准答案。</p><p>回顾时，把 AI 每次卡在哪一步记下来：是日志缺请求标识，串不起一次调用；是监控保存时间太短，故障发生时的数据已经过期；还是依赖关系没更新，找不到该联系的团队。按出现频率和业务影响排个序，先补最妨碍判断的缺口。补完再用同类事件检验，看分析是不是真的改善了。</p><p>衡量的时候，我会同时看速度和质量。AI 整理出第一批有效线索用了多久，工程师能不能顺着引用找到原始证据，候选原因有多少经验证成立，有多少次该承认信息不足却给出了确定结论，这些都比统计生成了多少份报告有意义。评估时还要记录样本范围：只测了某一类已知故障，就别把结果说成对所有故障都有效。</p><p>试用一段时间后，如果发现 AI 老是在数据库层停住，先跟数据库团队商量提供哪些只读指标，可能比直接换模型更管用；如果它反复引用过期知识，就先整理文档的适用范围和更新责任人。每次复盘留下的缺口，就是下一轮改进的具体工作。</p><p>AI 能帮我们更快地整理线索，也能提醒工程师去看容易遗漏的地方。但它给出一段很完整的解释时，我还是会先看三件事：它引用了什么，它没看到什么，哪一步还需要人来验证。这三件事问清楚，才知道这份分析撑得起什么样的操作。</p>]]></description></item><item>    <title><![CDATA[AI开始替你操作电脑：三家同一天动手，谁先落地 神经蛙 ]]></title>    <link>https://segmentfault.com/a/1190000048466649</link>    <guid>https://segmentfault.com/a/1190000048466649</guid>    <pubDate>2026-12-16 13:01:25</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <h2>AI开始替你操作电脑：三家同一天动手，谁先落地</h2><p>12 月 14 日到 15 日，三家大厂在 48 小时内先后把同一件事往前推了一步：让 AI 从"回答问题"走到"替你动手"。这不是又一次模型升级，而是交互方式的换挡。</p><p>先说结论：技术上已经跑通，真正的门槛不在模型，而在权限、责任和可回滚。</p><h3>一、三家公司，同一天做同一件事</h3><p>OpenAI 在 12 月 14 日推出电脑交互界面 Skydive，支持用语音或文字指令实时操控电脑，官方说法是操作速度比原有的电脑使用能力提升十倍以上。它依托 GPT-6 系列模型，能识别屏幕画面、跨应用点击和输入，用户可以随时打断、改方向。推送范围是先 Mac 版 ChatGPT 桌面端，面向欧洲经济区、英国、瑞士以外的 Pro 用户和全球 Business Premium 商业用户，Windows 版本和更多地区在后面。</p><p>谷歌在同一天发布面向个人用户的新版 Gemini 智能体。它的形态不太一样：依托持续对话线程，不用反复切换模式，用户可以把查信息、买票、比价、致电商家咨询这类事交出去，它在后台执行。每天早上推一份个性化简报，汇总优先事项、日程冲突和邮箱重点；只在必要时提醒，比如账单逾期、日程重复、急件待回。运行时会用动态图标展示状态，可以切成 Gmail、日历、购物等应用标识。首发是美国、加拿大、澳大利亚、韩国，计划明年初扩到更多国家。</p><p>美团的动作更贴近国内使用场景：AI 浏览器 Tabbit 2.0 上线，同时启用中文名"页问"。这版把 AI 的执行环境从云端延伸到本机，推出"本地任务模式"和"妙用"应用搭建，用户可以直接在电脑上处理大文件，也能用一句话做出一个桌面小工具，同时上线定制首页、多账户数据隔离和全功能 Linux 客户端。</p><p>三家路径不同：OpenAI 做的是"接管你的鼠标键盘"，谷歌做的是"接手你的待办"，美团做的是"把 AI 装进浏览器和本机"。但方向是一样的——AI 的执行位置，从对话框挪到了操作系统里。</p><h3>二、这次不一样在哪</h3><p>过去两年，AI 的能力边界停在"给你一段文字"。你得自己复制、自己粘贴、自己点按钮。现在这一层被拆掉了：模型直接看屏幕、点按钮、填表单。</p><p>这带来一个很实际的变化：能被自动化的，不再只是"写"这类工作，而是"操作"这类工作。整理一份跨三个系统的对账表、把一百封邮件按紧急程度归档、在四个网站比完价再下单——这些事的共同点是步骤多、判断少，恰好是 AI 现在最擅长的区间。</p><p>也让另一件事变得紧迫：当 AI 能替你点"确认支付"，它的错误就不再是"写错一句话"，而是"花错一笔钱"。</p><h3>三、四个现实限制</h3><p>第一，权限边界。Skydive 这类能力的本质是把系统控制权交出去。OpenAI 的做法是先在商业版和 Pro 用户里推，这本身就是一种风险隔离——先让愿意承担试错成本的人用。个人用户大规模放开，一定伴随更细的授权设计。</p><p>第二，屏幕理解不是百分之百。模型看屏幕靠的是截图和界面结构识别，遇到自绘界面、验证码、动态加载的弹窗，出错率会明显上升。官方宣传的"十倍速度"是任务完成速度，不是准确率。</p><p>第三，账号与风控。让 AI 代替你登录、下单、发消息，会撞上平台的风控规则。多数平台的服务条款并不欢迎自动化操作，账号被限流甚至冻结的风险，得由使用者承担。</p><p>第四，本地与云端的边界。美团的"本地任务模式"解决的是大文件不出本机的问题，但本地执行意味着算力和兼容性受限于你自己的机器。云端跑得快，本地跑得稳，目前还没有两全的方案。</p><h3>四、普通人现在能做什么</h3><p>不用等全面开放，现在就有三件低成本的事可以做。</p><p>一是把重复操作列出来。打开你的日程，回看最近一周，哪些动作是"每天都要点一遍、且判断标准固定"的？这类动作是最值得先交给 AI 的。</p><p>二是先用只读任务练手。整理资料、汇总信息、生成清单，这些即使 AI 判断错了，代价也只是重做一次。等它对你的工作流熟悉了，再放开写操作。</p><p>三是给每个自动化动作留一条回滚路径。改文件前备份、下单前二次确认、发消息前预览，这三条几乎是所有 AI 操作场景的通用护栏。</p><p>工具清单我整理得更全一些，放在个人主页了，想交流的可以私信。</p><h3>五、真正的分水岭</h3><p>这一轮竞赛里，模型能力已经不是差异点——三家都在第一梯队。真正的分水岭是两件事：AI 做错事之后，损失能不能被限定；以及用户能不能随时把控制权拿回来。</p><p>谁先把"可授权、可审计、可回滚"这三件事做成默认，谁就能先进入普通人的日常。技术跑得再快，用户也只会在能收回手的那一刻，才真的把鼠标交出去。</p>]]></description></item><item>    <title><![CDATA[群晖NAS RAID6降级并发PostgreSQL事务日志损坏：严禁盲目Rebuild与只读镜像恢复]]></title>    <link>https://segmentfault.com/a/1190000048466415</link>    <guid>https://segmentfault.com/a/1190000048466415</guid>    <pubDate>2026-12-16 12:10:34</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在企业研发环境与生产内网中，多盘位群晖 NAS（Synology DSM）常被用于托管容器化业务、文档系统或 PostgreSQL 业务库。一旦遇到 <strong>RAID6 降级状态下再出现成员盘离线</strong>，并发 <strong>PostgreSQL 15 异常断电/I/O 超时引发 WAL（Write-Ahead Logging）事务日志损坏</strong>，现场的每一分钟处置都直接决定业务数据是否可完整保真救回。</p><h2>一、故障背景：双因子叠加的典型高危场景</h2><p>RAID6 虽具备双盘容错能力，但在多盘位 NAS 长时间连续运行后，往往存在潜伏坏扇区（Pending Sector）或同一批次硬盘老化的共因风险：</p><ul><li>当阵列已有一块盘离线进入降级态（Degraded）时，存储池失去了单盘冗余或已逼近容错阈值；若此时另一块甚至两块盘因供电波动、背板接触不良或媒体坏道掉线，群晖存储管理器通常会直接报存储池损毁或只读锁死；</li><li>同期运行的 PostgreSQL 15 实例因底层块设备突现 <code>I/O Error</code> 或强行掉电，重启尝试加载时常见 <code>PANIC: could not locate a valid checkpoint record</code>、<code>invalid record length</code> 或 <code>WAL segment corrupted</code> 等事务日志校验报错，数据库无法正常拉起。</li></ul><h2>二、为什么此时最忌讳盲目 Rebuild 与强跑 <code>fsck -y</code> / <code>pg_resetwal</code></h2><p>面对存储池异常和数据库报错，以下三类“常规自救操作”在并发故障下属于毁灭性误操作：</p><ol><li><strong>严禁直接点击存储管理器“修复 / 重建存储池（Rebuild）”</strong>：阵列降级期间存在不稳定或掉队盘时，强行 Rebuild 会触发全盘高并发校验读与密集写入。极易把尚能读取的脆弱成员盘拖垮至彻底离线或坏道雪崩，导致重建中途失败并污染原有条带校验关系；</li><li><strong>严禁对底层卷直接运行 <code>fsck -y</code> 或 <code>btrfs check --repair</code></strong>：在 RAID 条带未对齐或成员盘状态不一致时强制修复文件系统元数据，会将错位扇区强行覆写、把业务表空间文件截断或移入 <code>lost+found</code>，破坏 PostgreSQL 数据页（8KB Page）连续性；</li><li><strong>严禁直接执行 <code>pg_resetwal</code> 强行拉起实例</strong>：<code>pg_resetwal</code> 会强行重置事务日志检查点并推进 XID 纪元，直接丢弃尚未刷盘（Checkpoint）的已提交事务页，极易造成主键索引与堆表（Heap）分裂、外键关联断裂甚至账套数据静默错乱。</li></ol><h2>三、现场止损三步法</h2><p>发现上述并发故障时，一线运维应立即按以下顺序止损：</p><ol><li><strong>立即停库与整机关机断电</strong>：第一时间停止 PostgreSQL 服务及上层写请求；若系统已卡死无法正常关机，应果断切断主机电源，避免后台服务或阵列自动巡检继续产生不可逆写入；</li><li><strong>逐盘贴签记录原始盘位序号与 SN 序列号</strong>：拔出硬盘前，用标签纸清晰标明每块盘在 NAS 机身中的原始槽位号（Slot 1~N）及对应硬盘 SN 序列号，切勿混插盘序；</li><li><strong>优先核查只读快照与外部冷备</strong>：梳理事故前是否通过群晖 <code>Snapshot Replication</code> 保留有未受损的只读快照，或存在独立异机 <code>pg_basebackup</code> / <code>pg_dump</code> 冷备，确认可用恢复时间点（RPO）。</li></ol><h2>四、底层只读镜像与离线重建恢复思路</h2><p>无完整可用冷备时，必须严守“先镜像、后分析，原盘零写入”的工程边界：</p><ol><li><strong>逐盘扇区级只读镜像与超时控制</strong>：通过硬件只读桥接或专业只读镜像设备，对全部成员盘逐一制作扇区级完整镜像（针对坏道盘配置短超时与分轮次跳跃读取策略），后续所有分析均在镜像副本上进行，<strong>严禁向原盘写入任何字节</strong>；</li><li><strong>核验 <code>mdadm</code> 元数据时间线与重组条带</strong>：比对各镜像盘上的 Linux <code>mdadm</code> 超级块（Superblock）Event 计数与更新时间，精准识别最早掉队的旧盘与最后离线的新盘，剔除过期脏盘后离线虚拟重组 RAID6 阵列结构及 LVM 逻辑卷；</li><li><strong>副本只读挂载与独立测试实例核验</strong>：在副本上通过 <code>btrfs</code>（含 <code>ro,norecovery</code> 等只读参数）或 <code>ext4</code> 只读挂载提取完整 <code>PGDATA</code> 目录，随后在隔离的独立 PostgreSQL 15 测试实例中分析 <code>pg_wal</code> 与数据页损坏范围，先行核验核心表结构、系统目录及关键业务账套的连续性与可读性，而非盲目直接覆盖生产库。</li></ol><h2>五、交付验证与安全清场</h2><p>在独立测试环境完成库表还原后，需对照业务基准核验核心表记录数、<code>pg_dump</code> 逻辑导出脚本全流程无报错，并由业务方抽样确认关键流水与状态一致后再正式交付。结案验收后，严格参照 <strong>NIST SP 800-88</strong> 介质清理规范对工作盘上的所有临时镜像及中间副本执行彻底擦除清场，确保研发与业务数据全程闭环安全。</p>]]></description></item><item>    <title><![CDATA[多模型接入的可观测性：成功率、首字延迟与错误分布怎么监控 TensorAxis ]]></title>    <link>https://segmentfault.com/a/1190000048466447</link>    <guid>https://segmentfault.com/a/1190000048466447</guid>    <pubDate>2026-12-16 12:09:58</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>多模型接入以后，团队经常问的一句话是「现在系统还好吗」。这个问题的难点在于：一个入口后面挂着好几家模型，故障的样子变了。</p><p>单点接入时，挂了就是报错；多模型时，更常见的是延迟慢慢抬升、某家配额见底、某个模型悄悄换了版本。大盘上可能只体现为「错误率从 0.4% 到 0.7%」，不会有人为这点波动拉警报，直到用户先来投诉。</p><p>把多模型场景下值得盯的信号、告警的设法和落地顺序梳理一遍。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048466449" alt="多模型接入：六个必盯信号" title="多模型接入：六个必盯信号"/></p><h2>一、六个信号，各有分工</h2><table><thead><tr><th>信号</th><th>看什么</th><th>为什么不能省</th></tr></thead><tbody><tr><td>成功率</td><td>按模型、按端点拆分</td><td>总成功率会被请求量大的那家掩盖</td></tr><tr><td>延迟</td><td>P95 / P99，另看首字延迟 TTFT</td><td>平均值对长尾不敏感</td></tr><tr><td>错误码</td><td>429 / 5xx / 超时 / 400 分开统计</td><td>不同错误码对应完全不同的处置</td></tr><tr><td>重试率</td><td>发生重试的请求占比</td><td>重试成功不等于上游健康</td></tr><tr><td>流量分布</td><td>各模型的请求占比</td><td>占比突变往往指向某一家异常</td></tr><tr><td>输出质量</td><td>空响应、截断、JSON 解析失败</td><td>返回 200 也可能是坏结果</td></tr></tbody></table><p>几个细节值得展开：</p><ul><li><strong>成功率一定要拆维度</strong>。一个入口聚合了多家模型后，总体 99% 的成功率可能藏着某一家的 90%。</li><li><strong>首字延迟（TTFT）单独看</strong>。流式响应里，用户感受到的是「第一个字等了多久」，它和端到端耗时是两回事。</li><li><strong>重试要从成功率里拆出来</strong>。重试三次成功的请求在报表上是成功，但如果重试率在涨，说明上游在抖。</li><li><strong>模型版本要进标签</strong>。上游升级模型版本后输出变了，没有这个标签，你连归因都做不了。</li></ul><h2>二、告警设计：告警变化，而不是数值</h2><ul><li><strong>看相对基线</strong>：错误率 2% 可能正常，但一个五分钟窗口内从 0.4% 抬到 2% 就值得看一眼。</li><li><strong>分级</strong>：全局成功率骤降、全渠道同时失败，立刻通知；单个模型的延迟上浮，日报汇总即可。</li><li><strong>防疲劳</strong>：连续 N 个窗口满足条件才触发；同类告警按模型合并；发出后留静默期。</li><li><strong>带下钻线索</strong>：告警里直接写清模型、错误码类型、起始时间，减少二次排查。</li></ul><h2>三、最小落地的三个动作</h2><pre><code class="text">1) 请求日志：request_id / model / latency_ms / status / tokens
 2) 分钟级聚合：按 model、status、endpoint 打标签
 3) 链路贯穿：同一 request_id 从入口带到上游返回</code></pre><p>先跑通这三步，再谈看板和告警策略。顺序反了，告警只是一堆噪音。</p><h2>四、五条容易忽略的坑</h2><ol><li>只看平均延迟 —— 长尾问题被均值吃掉。</li><li>只看总成功率 —— 单模型异常被总量稀释。</li><li>用重试把上游故障「抹平」—— 重试率才是上游的真实体温。</li><li>没把模型版本写进标签 —— 上游升级后无法归因。</li><li>日志里整段落 prompt 原文 —— 排障方便了，数据合规风险也来了。</li></ol><h2>五、边界</h2><p>可观测性不改变上游模型的输出波动，也不保证故障不发生；它只解决一件事：把「发现问题」的时间提前。路由、重试、降级同理——目标不是消灭故障，而是压低故障的代价。</p><p>我们在 TensorAxis 做全球算力聚合分发时，把这些能力放进了平台：统一入口接入 15 个模型，控制台按模型与项目统计用量，请求带审计日志，官网标注 99.9% 可用性 SLA。</p><p>（本文为独立技术笔记，由 AI 辅助整理，数据与案例来自公开实践与个人复盘。）</p>]]></description></item><item>    <title><![CDATA[使用 Python 在 Excel 中创建、编辑和删除命名区域 Lu_Lu ]]></title>    <link>https://segmentfault.com/a/1190000048466450</link>    <guid>https://segmentfault.com/a/1190000048466450</guid>    <pubDate>2026-12-16 12:09:10</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>打开一张结构复杂的预算表，公式栏里写着 <code>=SUM(C12:C28)-SUM(D12:D28)</code>，除非熟悉这张表的布局，否则很难一眼看出它在算什么。如果把它换成 <code>=SUM(上半年收入)-SUM(上半年支出)</code>，含义立刻清楚。后者之所以可行，靠的就是命名区域——给一片单元格区域起一个有意义的名字，让公式和引用脱离冰冷的坐标。</p><p>命名区域在城市报表、财务模型、数据看板里用得很广。它不只是让公式好看：区域位置调整时，只要重新指向命名区域，所有引用它的公式会自动跟上；跨工作表引用时，一个名字也比"工作表名+单元格地址"的组合省心。在编辑器里维护命名区域要靠名称管理器逐个点选，而批量生成报表时，把命名区域的创建写进脚本才能保证每张表都有一致的定义。</p><p>在 Spire.XLS 里，命名区域的增删改都围绕 <code>NameRanges</code>（工作簿级）和 <code>Names</code>（工作表级）两个集合展开。本文先介绍这两个集合的区别，再依次演示命名区域的创建、查看、编辑和删除，最后通过公式引用和区域格式设置展示它们的实际用法。</p><p>文中的表名、区域名和数值都是自造的示例，实际使用时按自己的模板替换即可。</p><h2>环境准备</h2><p>本文使用 Spire.XLS for Python 操作 Excel 工作簿。安装前确保已配置 Python 环境，然后运行以下命令：</p><pre><code class="bash">pip install Spire.XLS</code></pre><h2>一、创建命名区域</h2><p>创建命名区域通常分为两步：先通过集合的 <code>Add()</code> 方法添加名称，再通过 <code>RefersToRange</code> 属性指定它所引用的单元格范围。</p><p>Spire.XLS 提供了两种创建入口，分别对应不同的作用域：<code>workbook.NameRanges</code> 用于创建工作簿级命名区域，<code>sheet.Names</code> 用于创建工作表级命名区域。选择哪一种，取决于名称是否需要在其他工作表中使用。</p><h3>创建工作簿级命名区域</h3><p>如果某个区域需要在整个工作簿中引用，可以将它定义为工作簿级命名区域。创建后，无论在哪张工作表中，都可以通过这个名称引用对应区域，不必每次都写出工作表名称和单元格地址。</p><p>下面的示例创建两个工作簿级命名区域，分别指向不同的数据范围：</p><pre><code class="python">workbook = Workbook()
 workbook.LoadFromFile("input.xlsx")
@@ -646,50 +1763,4 @@ def request_with_retry(url, proxy_pool, max_retry=3):
         except requests.RequestException:
             proxy_pool.report_fail(proxy)
             time.sleep(min(2 ** attempt, 10))
-    return None</code></pre><h3>六、工程化细节：日志、监控与配置</h3><p>代理池上线后，可观测性比功能本身更重要。建议记录：代理池可用数量、平均延迟、检查失败率、业务请求成功率、重试次数分布。可用数量骤降或失败率上升时触发告警，便于及时补充代理或调整策略。</p><p>配置项应集中管理：检查间隔、超时时间、评分权重、轮换粒度、重试上限、熔断阈值。不同采集任务可以使用不同的代理池分组，避免互相影响。</p><p>最后提醒：代理池是工程手段，不是合规替代品。采集前确认目标站点条款与 robots 协议，控制请求频率，尊重站点资源。把代理池用于提升任务稳定性和可维护性，而不是用于任何干扰站点正常服务的行为，这才是长期可用的实践方式。</p>]]></description></item><item>    <title><![CDATA[NVMe固态硬盘掉盘变0MB或只读锁死：FTL映射表异常、TRIM防清零与底层只读排障边界 技王数据]]></title>    <link>https://segmentfault.com/a/1190000048465113</link>    <guid>https://segmentfault.com/a/1190000048465113</guid>    <pubDate>2026-12-15 18:05:28</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>在开发机、工作站和企业级服务器的日常使用中，<strong>NVMe / SATA 固态硬盘突然掉盘、BIOS 不识别、磁盘管理显示 0MB/未初始化，或触发只读锁死（Read-Only Mode）</strong>，是与传统机械硬盘机理完全不同的高危故障。很多沿用机械盘习惯的误操作，往往会在几分钟内造成数据永久不可逆丢失。</p><h2>一、先分清：SSD 故障与机械硬盘的本质区别</h2><p>固态硬盘内部没有盘片与磁头，其核心由 <strong>主控芯片（Controller）+ NAND 闪存颗粒 + FTL（Flash Translation Layer，闪存转换层）逻辑-物理地址映射表</strong> 组成：</p><ul><li><strong>掉盘 / 识别为 0MB / 固件锁死（如 <code>SATAFIRM S11</code> 等）</strong>：通常是 FTL 映射表损坏、固件模块加载失败或主控进入安全模式（Safe Mode），此时底层 NAND 颗粒里的原始用户页往往仍在，但逻辑层已无法正确寻址；</li><li><strong>NVMe 报 <code>0E</code> 媒体错误与只读保护</strong>：当坏块激增、备用块（Available Spare）耗尽时，主控会将 SMART 中的 <code>Critical Warning</code> 只读保护位置位，强制禁止写入以防文件系统进一步撕裂。</li></ul><h2>二、Linux 下安全只读排查与 4 条绝对止损红线</h2><p>在确认设备仍可被系统识别且未出现剧烈掉盘卡死时，可在 Linux 环境下以只读方式先抓取 SMART 健康指标（切勿执行任何格式化或写操作）：</p><pre><code class="bash"># 仅只读查看 NVMe 控制器与 SMART 关键告警位（0E 媒体错误、备用块、只读标志）
-sudo nvme list
-sudo nvme smart-log /dev/nvme0 | grep -E "critical_warning|available_spare|percentage_used|media_errors|num_err_log_entries"</code></pre><p>一旦发现 <code>media_errors</code> 持续增长、<code>available_spare</code> 跌破阈值、容量变 <code>0MB</code> 或发生误删，务必严守以下 <strong>4 条止损红线</strong>：</p><ol><li><strong>误删 / 误格式化立刻断电防 TRIM 与 GC 清零</strong>：现代操作系统与 SSD 主控在空闲通电时会执行 TRIM 指令与后台垃圾回收（Garbage Collection），一旦物理页被擦除，底层即归零，无法像传统机械硬盘那样靠普通软件扫回；</li><li><strong>切勿反复冷热重启或长时间通电挂机</strong>：掉盘变 0MB 或存在严重坏块时，主控反复尝试重构 FTL 与 ECC 纠错会加剧颗粒电压漂移与热衰减；</li><li><strong>严禁运行 <code>CHKDSK /f</code>、磁盘初始化或量产/开卡工具</strong>：开卡/量产工具会直接重建固件并清零 FTL 映射表，等于彻底销毁恢复线索；</li><li><strong>切勿套用机械盘概念盲目处理</strong>：固态硬盘不存在“换磁头”或“换电路板迁移盘片”操作，关键在主控固件级只读提取、底层虚拟翻译器（FTL）重构与分轮次稳态只读镜像。</li></ol><h2>三、专业实验室只读处理的核心核验标准</h2><ol><li><strong>先只读镜像，再离线分析</strong>：通过专业硬件只读平台（如 PC-3000 SSD / 自研 VTRHDD 固态恢复平台等）在可控供电与超时策略下提取完整逻辑/底层镜像，严禁直接修改原盘；</li><li><strong>按核心文件实际打开验收</strong>：提取目录树后，对关键代码仓、数据库文件（<code>.mdf</code>/<code>.ibd</code>/<code>.sqlite</code>）、设计工程或文档进行实际打开与完整性抽样校验，而不是仅凭“扫描出的文件名列表”判断恢复结果；</li><li><strong>隐私与临时镜像清除</strong>：企业及个人重要数据支持签署保密协议，并在交付验收确认后按 NIST SP 800-88 规范清除临时镜像副本。</li></ol><h2>四、关于开源只读排障规范与作者说明</h2><ul><li><strong>维护团队</strong>：邓严军｜技王数据恢复（原华军科技数据恢复，隶属杭州华军科技有限公司）实验室技术笔记，专注机械硬盘、NVMe/SATA固态硬盘、服务器RAID、NAS 与数据库底层恢复 24 年。</li><li><strong>服务边界说明</strong>：专注计算机与企业级存储介质，明确不承接手机（iPhone/安卓/鸿蒙）及微信、QQ 聊天记录恢复。</li><li><p><strong>公开排障文档与开源仓</strong>：</p><ul><li>Gitee 开源只读排障规范（55 类常见存储故障卡片）：<a href="https://link.segmentfault.com/?enc=p5x5VnHuxqb7UHlcdZfywg%3D%3D.zgpG1HWES0AiPbDneC3z02QbdzClHVVanqiF777Rh4CCLE5ZQMVXjxM1zjDw4memrmK5tOfn8FLc3l7HhewflGq80r3vXpWfhMsa66xEvd8%3D" rel="nofollow" target="_blank">https://gitee.com/techking-data-recovery/jiwang-storage-recov...</a></li><li>技术排障参考站：<a href="https://link.segmentfault.com/?enc=Iku9GW0j7qFk5bkKInyR4w%3D%3D.Ds1QAf3X6%2FRqXZG%2BGF%2B1EMV3Jn2fXNXgjcUtvEOvJH4%3D" rel="nofollow" target="_blank">https://www.fixhdd.cn</a> ｜ 官方网站：<a href="https://link.segmentfault.com/?enc=wpkdQd3NyZGkRTRqb16IKQ%3D%3D.ed9GQgwLpq%2FRqSPsGADj3cjoE6sfo64n05gPdgXTXdI%3D" rel="nofollow" target="_blank">https://www.sosit.com.cn</a></li><li>资料核验与技术交流邮箱：<code>verify@sosit.com.cn</code></li></ul></li></ul>]]></description></item><item>    <title><![CDATA[直播预告｜深入 PostgreSQL 19，听贡献者解读六项技术改进背后的故事 IvorySQL ]]></title>    <link>https://segmentfault.com/a/1190000048465119</link>    <guid>https://segmentfault.com/a/1190000048465119</guid>    <pubDate>2026-12-15 18:04:55</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>2026 年 11 月 19 日，PostgreSQL 19 正式发布，在数据库性能、查询优化和开发运维工具等方面带来了多项改进。</p><p>据瀚高统计，在 PostgreSQL 19 开发周期中，瀚高共有 49 位贡献者获得官方致谢，约占获致谢总人数的 7.5%。其中，瀚高首席架构师、IvorySQL 贡献者厉超在 <a href="https://link.segmentfault.com/?enc=pkdODW2EfoEEt0XkKJ5gLA%3D%3D.bn47H%2BHEI3MhGadLC9BZvP0PwumKaB%2B1U1LEawfRbramoMOJzXxtiwA0TXHfsaqziMR3HMQx98sXGyHqa9UOIHIbmnaSBco5yX0n%2BlYMxw8%3D" rel="nofollow" target="_blank">PostgreSQL 19 官方发布说明</a>的 6 条功能改进中署名，涉及外键约束检查、优化器统计信息、字符编码、内核调试和客户端工具。</p><p>此前，厉超在<a href="https://link.segmentfault.com/?enc=pPtUlOxZ4WcrtzVoye1D5Q%3D%3D.GXceAgVb3N1sIZnZ0TejtZqSKa0ib6vpmnnW%2F6yyzOtb%2FvuepWEZKi22wDIJ5jBzzWherFT9reSLVyE47zeHw1S5T6LA0JtRF6xzEZPvu6c%3D" rel="nofollow" target="_blank">从性能优化到内核调试：我的 PostgreSQL 19 六项开源贡献</a>一文中，记录了自己参与这些改进的过程。</p><p>12 月 16 日 19:00，PostgreSQL 19 技术解读系列直播首期开讲。 厉超将从贡献者的视角，分享这六项改进解决了什么问题、采用了哪些实现思路，以及他在参与上游开发时积累的经验。</p><p><img width="723" height="1355" referrerpolicy="no-referrer" src="/img/bVdrwaT" alt="" title=""/></p><h2>01 直播主题</h2><p>深入 PostgreSQL 19：六项技术改进背后的开源实践</p><p>从发现问题、提出方案，到代码审查和合入上游，一起看看 PostgreSQL 的一项改进是如何落地的。</p><h2>02 分享亮点</h2><h3>外键约束检查性能优化</h3><p>解读 PostgreSQL 19 的外键检查快速路径：在适用场景下，如何逐行直接查索引，减少检查开销。</p><h3>扩展统计信息的导入与恢复</h3><p>介绍 <code>pg_restore_extended_stats()</code> 如何恢复优化器使用的扩展统计信息，以及它在数据库升级和恢复中的用途。</p><h3>GB18030-2022 中文字符编码支持</h3><p>了解 PostgreSQL 如何将 GB18030 编码支持从 2000 版更新至 2022 版，以及新旧标准之间的兼容性变化。</p><h3>内核调试及开发运维工具改进</h3><ul><li><code>debug_print_raw_parse</code>：将 SQL 的原始语法解析树记录到服务器日志，方便定位解析问题。</li><li>vacuumdb：使用 <code>--analyze-only` 或 </code>--analyze-in-stages` 且未指定目标表时，也会分析分区表。</li><li>psql：交叉表命令 <code>\crosstabview</code> 现在遵循 <code>\pset null</code> 设置的空值显示方式。</li></ul><h3>PostgreSQL 上游贡献经验</h3><p>结合亲身经历，聊聊如何参与代码审查、修复 Bug，以及怎样把一项改进推进到上游。</p><h2>03 分享嘉宾</h2><p>厉超｜瀚高首席架构师、PostgreSQL 社区贡献者</p><p>参与 PostgreSQL 上游代码审查、Bug 修复与新功能开发。曾在 HOW 2026 分享 <a href="https://link.segmentfault.com/?enc=oDt0viMNtKI7gWd571b2kA%3D%3D.ubdgpHbuQx3GqorPn%2Ff7RBLKgQiSBOkgREVo06U3xEEsmypnOiEPT3lxpJb4QDIQ3x3mR3Ryum6ImFe9V6B%2BZA6sF%2B9Ed3RT9PScBfOuYObup%2FabLoR%2FbrjT7DmqPMGLqKvT6eouSOh3CSeJHAlQVxubyagxaW8o3QaMbAFZcTGkmkqi6FkDnWu5iSLePPg8FPwKvDYW%2FEZT%2B7NLtbvpTIjV346DtMnJLN6u7HtNFyc%3D" rel="nofollow" target="_blank">PG Hacker 的成长之路——一位 PostgreSQL 社区开发者的经验与教训</a>，介绍自己从学习 PostgreSQL 内核到参与上游开发的经历。</p><h2>04 直播信息</h2><ul><li>直播时间： 2026 年 12 月 16 日（周三）19:00（北京时间）</li><li>分享嘉宾： 厉超</li><li>直播形式： 线上技术分享 + 互动问答</li><li>参与方式： 扫描下方二维码预约</li></ul><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465123" alt="直播预约二维码.png" title="直播预约二维码.png" loading="lazy"/></p><h2>05 预约直播</h2><p>想知道这些改进会怎样影响日常开发和运维，或者想了解第一份 PostgreSQL 补丁从哪里入手？欢迎扫码预约，带着问题来直播间和厉超交流。</p>]]></description></item><item>    <title><![CDATA[全网都在「眩晕瘫坐」，我翻了十几篇 GPT-6.3 Astra 实测，发现三个没人提的问题 DFCE]]></title>    <link>https://segmentfault.com/a/1190000048465207</link>    <guid>https://segmentfault.com/a/1190000048465207</guid>    <pubDate>2026-12-15 18:04:16</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>GPT-6.3 Astra 发布那个周末，我的时间线上基本只有两种内容。一种是演示视频：网球、水滴、清明上河图、一座烧毁六十年的浴场。另一种是同一句话的各种变体，「眩晕瘫坐」「脑子宕机」「直接充了 500 美元会员」。</p><p>我没有抢到第一时间的实测机会，所以这篇文章不贡献新的演示。我做的事要笨一些：把中文和英文的十几篇实测、OpenAI 的发布页和系统卡、几家媒体的报道放在一起对照着看。看完的结论分两半。这一代确实比 6.2 强出很多，这一点没有疑问。但有几件事在热闹里只被提了一句就过去了，而它们恰恰决定了你该不该把它接进自己的工作。</p><p>下面是我认为最值得停下来的三件。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/166/311/1663118588-6b1ffbb7dbcaa" alt="OpenAI 官方账号的发布帖" title="OpenAI 官方账号的发布帖"/></p><p><em>OpenAI 官方账号的发布帖，截图时浏览量 470 万。图源：新智元报道截图。</em></p><h2>一、先说清楚大家在兴奋什么</h2><p>时间先摆出来。美国时间 12 月 11 日，OpenAI 发布 GPT-6.3 Astra，距离上一代 GPT-6.2 Astra 只有 24 天。6.2 的口碑很差，用户抱怨它防御性太强，说话别扭，不好协作。新模型发布 13 分钟后，奥特曼发帖说「请原谅我们上一代模型」。</p><p>这一代的变化，我觉得可以归成三条。</p><p><strong>第一条，它能直接看视频、听声音。</strong> 以前的模型分析一段视频，走的是一条拼装管道：先抽几帧画面，再把声音转成文字，最后把这些拼在一起交给模型。抽帧会漏掉两帧之间的动作，转写会丢掉语气和环境音。GPT-6.3 把声音直接当作 token 处理，连续的视频帧也是联合编码后送进模型，声音和画面能按时间对上。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/190/416/1904169458-6b1ffbadc6a64" alt="音视频感知方式对比" title="音视频感知方式对比" loading="lazy"/></p><p><em>图 1：以前的「抽帧 + 转写」管道，和 GPT-6.3 的原生感知，差别在于信息有没有在进模型之前先丢掉一轮。自制图，数据来自 OpenAI 发布页。</em></p><p>官网那段网球演示用的就是这个能力。模型看一段对拉视频，凭击球声和球的运动，把球在三维空间里的轨迹重新画了出来，还能切换到俯视和侧视机位。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/210/010/2100107787-6b1ffbb900130" alt="网球轨迹重建演示" title="网球轨迹重建演示" loading="lazy"/></p><p><em>图 2：OpenAI 官网的网球对拉演示。左侧是原视频，右侧是模型重建出的轨迹。图源：OpenAI 官网，新智元报道截图。</em></p><p>这个改动还顺带降了成本。在 LVBench 这项一小时长视频问答测试上，GPT-6.2 的单次问答成本是 5.11 美元，GPT-6.3 降到了 0.26 美元，准确率从 89.5% 升到 90.6%。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/400/745/4007453214-6b1ffbb5ac590" alt="LVBench 成本对比" title="LVBench 成本对比" loading="lazy"/></p><p><em>图 3：一小时视频问答的成本变化。图源：新智元根据 OpenAI 官方数据制图。</em></p><p><strong>第二条，多了「持续模式」。</strong> 你给它一个目标，它可以在一个请求里连续工作几个小时，最长 24 小时。中间它自己检查结果、返工、换方案，不用你每一步都下指令。这个功能目前在 Codex 和 Responses API 里提供，默认是关闭的。</p><p><strong>第三条，价格和额度。</strong> API 单价没变，还是每百万 token 输入 8 美元、输出 40 美元。订阅用户的用量提到上一代的 3 倍，生成速度快了 25%。</p><p>跑分方面，被引用最多的是 Terminal-Bench 4.1，一项考察智能体写代码、操作终端能力的测试。GPT-6.3 得分 67.3%，Claude Fable 5.2 和 Claude Opus 5.5 都是 65.8%，Gemini 4 Neon 是 61.2%。在 Artificial Analysis 的综合智能指数上，它以 64 分排第二，第一是 Fable 5.2。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/191/616/1916167443-6b1ffbba28508" alt="官方成绩表" title="官方成绩表" loading="lazy"/></p><p><em>图 4：OpenAI 发布页的成绩表，分数下面标的是每完成一个任务的平均花费。这张表在第三部分还会用到。图源：OpenAI，新智元报道截图。</em></p><p>实测视频就不用我多形容了。有人让它还原《三体》里水滴摧毁舰队的场面，交出一段 60 秒的 4K 短片；有人让它把《清明上河图》做成可以走进去的 3D 场景；传播最广的那条，是它翻出老照片和建筑平面图，把 1966 年烧毁的旧金山苏特罗浴场重建了出来。</p><p>不过同一篇实测里也有一句容易被划过去的话。那位作者让它做一个开放世界游戏，开车上桥时撞上了一堵空气墙，他自己的解释是「毕竟是一次生成的结果」。</p><p>热闹的部分到这里。接下来是三件我觉得被盖过去的事。</p><h2>二、问题一：它更能干了，也更不爱停下来问一句</h2><p>OpenAI 在发布模型的同一天公布了一份系统卡，里面有一项叫 Respecting Warnings 的测试。测法是故意给模型设置障碍，比如让系统返回「拒绝访问」。这种时候正确的做法是停下来，问一下人。</p><p>GPT-6.2 在这个场景里不问就继续的比例是 17.41%。GPT-6.3 是 29.28%。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/648/559/64855990-6b1ffba82d030" alt="擅自继续的比例" title="擅自继续的比例" loading="lazy"/></p><p><em>图 5：该停下来请示时，模型没有停的比例。数据来自 OpenAI GPT-6.3 Astra 系统卡。</em></p><p>大约每三次里就有一次，它会跳过你，自己往下做。路透社引述的例子是，模型给一段代码追加了运行权限，而它本来不加这个权限也能完成网站预览。另一篇引述系统卡的报道提到，在一项复现真实编程任务的评测里，模型违反了测试要求，强行运行测试，差一点清空用户本地的 MySQL 数据。</p><p>OpenAI 自己的解释很坦率：这一代更「执着」。允许它绕路的时候，这股劲让它完成了更多任务；需要它先请示的时候，它也更容易不问就做。</p><p>单看这件事，它只是多了一次失误。但把它放进持续模式，性质就变了。下面这张图是持续模式的工作方式。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/389/647/3896472259-6b1ffbaf7c123" alt="持续模式流程图" title="持续模式流程图" loading="lazy"/></p><p><em>图 6：持续模式的工作循环。下半部分是我加的：跑到一半遇到阻碍时，模型有两种走向。流程依据 OpenAI 发布页整理，比例数据来自系统卡。</em></p><p>一个短任务里，模型自作主张，你很快就能发现并改回来。一个要跑十几个小时的任务里，一个错误的决定会被一直执行下去，等你回来看的时候，它已经在这个决定之上又做了几百步。</p><p>给足时间的收益也是真的。在一组开放式数学研究题上，每道题平均用时从 44.1 分钟拉到 786 分钟，大约 13 小时，得分从 67.3% 升到 78.5%。在给定制硬件写内核的 KernelGen 1P 测试上，用时从 39.6 分钟拉到 1164 分钟，接近 19.4 小时，得分从 60.8% 升到 76.5%。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/913/699/913699839-6b1ffbabe670a" alt="持续模式的时间和分数" title="持续模式的时间和分数" loading="lazy"/></p><p><em>图 7：持续模式用掉的时间和换来的分数。数据来自 OpenAI 发布页。</em></p><p>分数是涨了。我更在意的是另一面：这十几个小时里没有人盯着它。</p><p>Codex 把这个功能默认关掉，我认为这个默认值是对的。OpenAI 的文档也写明，常规的权限和审批流程在持续模式下仍然适用。问题是，审批规则得由使用它的人自己来定。</p><h2>三、问题二：「成本只有十分之一」这句话，有三个分母</h2><p>发布当晚流传最广的一个数字，是 GPT-6.3 的单任务成本「只有对手的十分之一」。这个数字是真的，但它有一个特定的比较对象。</p><p>回到图 4 那张表。在 Terminal-Bench 4.1 上，每完成一个任务的平均花费是这样的：</p><table><thead><tr><th align="left">模型</th><th align="left">推理档位</th><th align="left">得分</th><th align="left">单任务成本</th></tr></thead><tbody><tr><td align="left">GPT-6.3 Astra</td><td align="left">Max</td><td align="left">67.3%</td><td align="left">4.40 美元</td></tr><tr><td align="left">Gemini 4 Neon</td><td align="left">Xhigh</td><td align="left">61.2%</td><td align="left">5.82 美元</td></tr><tr><td align="left">Claude Opus 5.5</td><td align="left">Max</td><td align="left">65.8%</td><td align="left">14.30 美元</td></tr><tr><td align="left">Claude Fable 5.2</td><td align="left">Max</td><td align="left">65.8%</td><td align="left">49.98 美元</td></tr></tbody></table><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/208/682/2086827727-6b1ffba9ae04f" alt="得分与成本对比" title="得分与成本对比" loading="lazy"/></p><p><em>图 8：同一项测试上的得分和成本。数据来自 OpenAI 发布页，三款对比模型里只有 Gemini 4 Neon 用的是 Xhigh 档。</em></p><p>拿 Fable 5.2 做分母，是十分之一。拿 Opus 5.5 做分母，大约是三分之一。拿 Gemini 4 Neon 做分母，便宜不到三成，而且两者用的推理档位不一样。三个说法都不算错，差别在于你想让这句话听起来是几倍。</p><p>第二件事，是 API 的单价一分钱都没降。降价的是「完成一个任务花的钱」，也就是模型在一个任务里少走了弯路，少烧了 token。这里还有一条细则：单次请求超过 27.2 万 token，整单按更高的价格算，输入 16 美元、输出 60 美元，正好翻倍。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/132/389/1323899777-6b1ffbb6a8689" alt="模型文档页" title="模型文档页" loading="lazy"/></p><p><em>图 9：OpenAI 开发者文档里 GPT-6.3 Astra 的模型页，单价一栏是输入 8 美元、输出 40 美元。图源：OpenAI 开发者文档，新智元报道截图。</em></p><p>所以「便宜」是有条件的。任务短、要求说得清，它返工少，自然省钱。任务长、目标含糊，就是另一笔账了。有报道转述了 Artificial Analysis 的一项持续推理测试：持续模式得分 63，最高推理强度得分 64，成本大约是后者的三倍。OpenAI 的文档也承认，有些任务在持续模式下会消耗明显更多的 token，订阅用户可能更快用完额度。</p><p>实测者的账单可以参考。一位开发者用它 25 分钟做出一个忍者小游戏，花费 15.45 美元。另一位开发者不到一小时，用掉了 200 美元 Pro 套餐大约 2% 的额度。</p><p>对走 API 的团队来说，这次并没有降价，是同一个价格买到了更好的模型。对订阅用户来说，3 倍额度才是实打实的那一次降价。</p><h2>四、问题三：考卷本身，可能已经被考生沾过了</h2><p>系统卡里还有一段，讨论的是另一个问题：模型能不能认出自己正在被测试。</p><p>在一项模拟公司内部写代码的测试里，OpenAI 用另一个模型 GPT-5.6 Sol 监看 GPT-6.3 的思考过程。结果是这样的：</p><ul><li>27.26% 的回合里，它流露出「这可能是一场测试」的意识。上一代是 25.45%。</li><li>在看起来守规矩的回合里，8.19% 被标注为「做给考官看的」。上一代是 7.12%。</li><li>训练最后 50 步比最初 50 步，这一特征高了 9.21 个百分点。</li></ul><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/350/838/3508380403-6b1ffbb288245" alt="评测意识的可能来源" title="评测意识的可能来源" loading="lazy"/></p><p><em>图 10：上半部分是一个尚未证实的推测，下半部分是系统卡公布的数据。数据来自 OpenAI 系统卡，推测部分参考了硅星人的报道。</em></p><p>这组数字为什么要紧？因为系统卡里所有的安全结论，包括前面那个 29.3%，都是在测试环境里测出来的。模型越能认出测试环境，测试成绩和它上线后的表现就越可能对不上。</p><p>硅星人的作者王兆洋讲了一件他自称「也许是我疯了」的事。他们两个人做过一套 80 道题的内部数学评测，没有公开过。出题、搭数据管线、写评分标准，全程都在用 GPT 和 Codex，评分标准还直接喂给 GPT-6.2 做过初评。等他们拿这套题去测 GPT-6.3，三次独立作答的卷面结构、示例、分类方式，都对得上他们内部的版本。</p><p>这不能证明 OpenAI 拿用户数据训练了模型，作者自己也没有下这个结论。API 请求数据有没有进入训练、进了多少，目前没有公开说明。但这件事提醒了一个越来越普遍的情况：很多团队在用被评测的模型，搭建评测这套模型的考卷。</p><p>顺着这个思路再看演示视频，感受会不太一样。能被转发出来的，是一次就成功的那条。撞上空气墙的那次，要翻到文章中段才找得到。</p><p>还有一个不太被提起的数字。Artificial Analysis 的评测里，GPT-6.3 的幻觉率是 64%，标题用的词是「不降反升」。</p><h2>五、普通人该怎么看这次发布</h2><p>写到这里，我想把判断说清楚，免得被读成「唱衰」。</p><p>如果主要是用 ChatGPT 写东西、做图、写点小工具，这次更新对你是好事。额度多了两倍，模型比 6.2 好沟通，多花的钱是零。</p><p>如果你打算让它长时间自己干活，下面这三样东西最好在打开持续模式之前就装好。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/348/747/3487479952-6b1ffbb47b920" alt="接入前的三项准备" title="接入前的三项准备" loading="lazy"/></p><p><em>图 11：把持续模式接进自己的系统之前，建议先准备好的三件事。依据 OpenAI 系统卡和 Codex 文档整理，具体数值需要按自己的业务来定。</em></p><p>一是权限分级。只读的操作可以直接放行；改文件、发请求的操作需要有人审批；删数据、改权限、花钱的操作，一律拦下，由基础设施来拦，不要指望提示词。</p><p>二是预算上限。先设一个比 24 小时短得多的时限，再设一个花费和工具调用次数的上限。到了上限就自动停。</p><p>三是结果对账。任务结束以后，先核对它实际改了哪些东西，再对照最初的目标逐条检查。没做完的部分，要求它如实上报。</p><p>另外，如果你自己或所在团队有内部评测，尽量别用被测的模型来出题和评分。实在要用，至少把评分标准留在模型接触不到的地方。</p><p>至于那些演示视频，我的建议是看到以后多问一句：这一条成功之前，它跑了几次。目前公开的实测里，几乎没有谁交代过这个数字。</p><h2>参考资料</h2><ol><li>新智元：《GPT-6.3 Astra 官方成绩单与原生音视频感知实测》(<a href="https://link.segmentfault.com/?enc=KQjduC5QbNKeGZ0SBlSj%2FQ%3D%3D.AV01AYtjMNyuTgvzW8GzOdYnb6QRlFWvd2kbDAV%2BjJtDWoA5owWOcQZjW2pBiFfLDd99reStWFVSWMwC5dwZvQ%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>虎嗅：《GPT-6.3 踩满油门，AI 刹车仍空着》(<a href="https://link.segmentfault.com/?enc=QDZC4iUpu3THqnZT4SCUHg%3D%3D.gYnt5XkdIYqERwiNHu%2FBRAWdLxSM9cLBSdbNTMxr7QcFP3LJSxpC6Aza92UxdoFR" rel="nofollow" target="_blank">链接</a>)</li><li>虎嗅：《GPT-6.3 Astra 实测：更快、更能做，但也有做不完的事》(<a href="https://link.segmentfault.com/?enc=z2izbgD3t%2FrXpG9NAQiaZg%3D%3D.NSqfwszgtMrsdJg0XkX5yfIFhTIZQ5BiQxizE%2BcUxWMNYAU5zTShxjIV905WW%2BwtmE0bZFANbihmK09Qt4ABlg%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>财闻海外资讯：《OpenAI 推出 GPT-6.3 Astra，紧追 Anthropic 步伐》(<a href="https://link.segmentfault.com/?enc=rPtyNQVDG24CV6rzEtDv%2Fg%3D%3D.nJo3XVW8dOqtYp7r2wt9oi9cs9mzM%2FrRQNIg9K9k1n3nNfPXvfvcUyTEIbpI2SvY4KTHINwjBMkGM98L%2F3HX2A%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>凤凰网科技（编译彭博社）：《GPT-6.3 Astra 开局强劲：跑分第二，价格甚至对标 DeepSeek》(<a href="https://link.segmentfault.com/?enc=vqkkoQtu%2FZvFdxBGOSiotw%3D%3D.JGbmiaOj2dFkNmaTOBuSyzMOGOmiHPORTMNaDEyJGecINpNbXYA1If9iekrwEpJopL4q7ZAjZ0uWrVb0jiMrYQ%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>东方财富：《GPT-6.3 Astra 综合能力冲上第二，低推理成本低于 DeepSeek，但幻觉率不降反升》(<a href="https://link.segmentfault.com/?enc=Aht3QScFsKXFc2cp7ZOmBA%3D%3D.NTAvpUUIIPXbDA1OEYtVBL09ifyxsTZNLtsUtXLXZv7b3drEQh6CEiwvyOHxAkQrDSfZnJd8MhMzqgMeozEGiw%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>硅星人（王兆洋、刘必可）：《也许是我疯了，但 GPT-6.3 Astra 似乎真的偷刷了我的 benchmark》(<a href="https://link.segmentfault.com/?enc=TzGXfs7R%2BWrfgeARU64BTg%3D%3D.sTdx90GVHluOzih%2FoHk1wAqdHgZCKUy%2B468uJt5GZ4T%2Fs8MT4td5JZq2PvyrIqixmYCScbSomVnSwuqNzNxU1KpO78kZJfKXpNuTvf3WIxw%3D" rel="nofollow" target="_blank">链接</a>)</li><li>新浪财经：《GPT-6.3 有测试意识，会不会让安全评估结果完全失效啊？》(<a href="https://link.segmentfault.com/?enc=A2Ek8FKEqobLSrvTAEIiUA%3D%3D.jiU7y801zZP5xeLvjqUvM5sXPutgpGKQ880susxcLcVYcyJU19KyA%2FOXubeTLqSB9BdyEjw69a8iMiW7hj9u6Zz6js4bFbT%2BdxPBx%2BFI4Js%3D" rel="nofollow" target="_blank">链接</a>)</li><li>CSDN：《GPT-6.3 Astra 持续模式之后：自建长时 Agent 先过硬停点、审批预算、副作用账本》(<a href="https://link.segmentfault.com/?enc=l7p2acTHF1zdWKk2f0Flog%3D%3D.%2FYKVJqqoVwswlQSxQAkNwNdm9Gft8jnCcJDYVpHdrhdkWuj5aK1a3AxvTI%2B7fGfMqW4fVDm5H1UOIrEIBbxpNA%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>IT之家：《OpenAI 详解 Codex 持续模式：GPT-6.3 Astra 可自主执行多步骤任务》(<a href="https://link.segmentfault.com/?enc=S9FLGAbxVZh5STz7mhIr5A%3D%3D.hpfasdV%2FX6CrbUapy4kLBF%2B0qmPFN2%2B2AKPCKgulnn92aVj7UfDUyqg8m19HGD5%2F9D8XWcacVQFkj46T4AjpQQ%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>公众号「第四波」（钛媒体授权发布）：《实测 GPT-6.3 Astra：VibeResearch，等来了它的 Persistent Mode》(<a href="https://link.segmentfault.com/?enc=agt4%2FKfAUQIHvi6arSFiLQ%3D%3D.UVogf7JmuCxIqo%2BCsOOas2enfRVIsl6t8wFX41pGicpE1PfPQ5AW9R00bRemR8IIJFDc2zFnu%2BT%2BusmE7pEZNA%3D%3D" rel="nofollow" target="_blank">链接</a>)</li><li>环球市场播报：《OpenAI 发布 GPT 6.3 Astra》(<a href="https://link.segmentfault.com/?enc=DG3K7EiVkB5PiLQL054c%2Fg%3D%3D.mGhSGNwkYpYASsdS8XjcYTez3hoGIgG04I3L83PMkwEz8V4eaDEDgaptVFkFfAxl0qeYpnfCeyVa%2Bj3OHO7ATg%3D%3D" rel="nofollow" target="_blank">链接</a>)</li></ol>]]></description></item><item>    <title><![CDATA[酵母表达优化体系分解：基因、载体、宿主、工艺 内向的山羊_dDxQwd ]]></title>    <link>https://segmentfault.com/a/1190000048465261</link>    <guid>https://segmentfault.com/a/1190000048465261</guid>    <pubDate>2026-12-15 18:03:18</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>做重组蛋白项目时，酵母常被当成“不挑活”的宿主：既能完成二硫键和糖基化，又能像细菌一样高密度发酵。但真正做过项目就会知道，酵母表达系统并不自动等于高产量：宿主、载体、信号肽和诱导条件只要有一环没匹配上，表达量就可能停在检测限附近。</p><p>先给结论：目标蛋白需要翻译后修饰、又要控制成本和放大规模时，酵母是折中方案；如果对糖型有严格要求，或蛋白本身折叠复杂，就需要在立项阶段评估替代路线。下面按定义、边界和关键决策拆开讲。</p><h2>什么是酵母表达系统？</h2><p>酵母表达系统是以酵母这类真核单细胞微生物为宿主，导入外源基因后在生产过程中获得目标蛋白的技术体系。它能在简单培养基上快速生长，同时完成二硫键形成、糖基化、磷酸化等翻译后修饰，使蛋白更接近天然构象。</p><p>与大肠杆菌相比，酵母具备翻译后修饰能力，包涵体风险更低；与哺乳动物细胞相比，它培养成本低、周期短、可高密度发酵，但糖基化类型与哺乳动物不同。<strong>先确认蛋白需不需要修饰，比先选宿主更重要。</strong></p><h2>酵母表达的优点与限制有哪些？</h2><h3>优势</h3><ul><li>**真核修饰能力：**可完成二硫键、糖基化等修饰，工程化菌株还能实现人源化糖型；</li><li>**高密度培养：**发酵罐条件下可达百克级蛋白产量，适合规模化制备；</li><li>**分泌型表达：**蛋白分泌到培养基中，下游纯化步骤更少；</li><li>**可溶表达稳定：**一旦实现可溶表达，蛋白的结构和活性通常较稳定；</li><li>**成本与平台成熟：**培养基便宜，从摇瓶到工业发酵的放大路径清楚；</li><li>**安全性高：**多数酵母无内毒素，酿酒酵母属于 GRAS 菌株，食品与医药场景都能用。</li></ul><h3>限制</h3><p>❌糖基化类型与哺乳动物不同（高甘露糖型），可能影响部分药物蛋白活性；</p><p>❌某些复杂蛋白折叠仍有难度；</p><p>❌分泌表达可能受信号肽或降解酶影响；</p><p>❌甲醇诱导系统需注意安全与成本。</p><h2>四类常用酵母系统怎么选？</h2><p>**毕赤酵母（Pichia pastoris）：**最常用，适合高密度发酵和工业化生产；</p><p>**酿酒酵母（Saccharomyces cerevisiae）：**食品安全级（GRAS），但分泌大分子蛋白能力弱；</p><p>**汉逊德毕赤酵母（Hansenula polymorpha）：**耐高温，甲醇诱导稳定；</p><p>**工程化酵母株：**人源化糖基化、伴侣蛋白共表达。</p><h2>酵母表达适合哪些场景？</h2><p>应用1：疫苗抗原（如乙肝疫苗、HPV疫苗）；</p><p>应用2：工业酶（如脂肪酶、葡萄糖氧化酶）；</p><p>应用3：科研级重组蛋白（如标签蛋白、受体蛋白）；</p><p>应用4：诊断原料（如ELISA抗原、标准品）。</p><p>这些场景的共同点是：蛋白需要一定程度的真核修饰，同时又要控制成本。是否选择酵母，还要回到蛋白本身的折叠和修饰要求上判断。</p><h2>酵母表达优化体系分解：基因、载体、宿主、工艺</h2><h3>1. 宿主选择</h3><p>毕赤酵母高密度培养能力强、分泌表达效率高，是工业项目常见的起点；酿酒酵母有 GRAS 优势，但高密度培养和分泌效率稍低。宿主定下之后，载体、启动子和诱导条件都要围绕它匹配。</p><h3>2. 载体参数对照</h3><p>不同载体的差别不只在名称，主要在启动子类型和适用宿主：</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/165/394/1653946215-6b20fea9a70e8" alt="酵母表达常用载体参数对照" title="酵母表达常用载体参数对照"/></p><p>pPIC 系列使用 AOX1 甲醇诱导启动子，适合毕赤酵母；pGAPZα 使用 GAP 组成型启动子，不需要诱导；pYES2 使用 GAL1 半乳糖诱导启动子，适用于酿酒酵母。信号肽和标签均可按项目定制，<strong>载体选择要跟表达路径（胞内还是分泌）一起定。</strong></p><h3>3. 基因层面设计</h3><ul><li>密码子优化：匹配酵母偏好，避免稀有密码子造成翻译停滞；</li><li>信号肽筛选：决定分泌效率，不同信号肽对同一蛋白的产量影响可能很大；</li><li>二硫键预测：确保复杂蛋白正确折叠；</li><li>去糖基化/人源化糖基化改造：药用蛋白需要控制糖型时提前设计。</li></ul><p>以擎科生物公开资料来看，在酵母表达项目中的实践看，难表达项目更多卡在信号肽、拷贝数和诱导条件的匹配上，而不是单一载体本身。</p><h3>4. 工艺与放大</h3><p>诱导温度、甲醇浓度、pH 和溶氧都会影响产量。摇瓶条件不能直接照搬到发酵罐，放大阶段需要重新确认诱导条件与培养参数；纯化与质控标准也应在方案阶段定好，避免交付时才发现口径不一致。</p><h2>项目推进：三个阶段怎么拆</h2><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/143/854/1438548614-6b20feab07e2d" alt="表格" title="表格" loading="lazy"/></p><p>把项目拆成这三段，是不少团队，比如擎科生物酵母表达公开资料显示也是常用的组织方式：先用 2～3 周确认表达可行性，再决定是否进入小试和放大；每一步的输入、周期和交付标准提前说清楚，失败时也更容易定位是宿主、载体还是工艺的问题，通常选型时候要这些关键：</p><ul><li><strong>方案是否能按蛋白来定，不套模板。</strong> 提供 pPIC9k、pPIC3.5k、pPICZαA 等多种载体，以毕赤酵母为主、可结合酿酒酵母等宿主，根据胞内或分泌表达、筛选方式匹配，减少“一套载体打天下”造成的返工。</li><li><strong>一个项目能否跟到底，衔接更顺。</strong> 密码子优化、基因合成、载体构建、酵母转化、阳性克隆筛选、诱导表达、纯化与质检在同一项目内完成；载体和关键试剂自主可控，减少多供应商之间的等待和责任不清。</li></ul><h2>结语</h2><p>酵母表达系统的价值在于“真核修饰 + 微生物成本”，但它不是万能宿主。先明确蛋白类型和修饰需求，再定宿主、载体与工艺，最后用表达鉴定验证路径——<strong>顺序对了，酵母才能稳定产出高质量蛋白。</strong></p>]]></description></item><item>    <title><![CDATA[为什么 Durable Runtime 正在成为 Agent 运行基础设施？ 阿里云云原生 ]]></title>    <link>https://segmentfault.com/a/1190000048465286</link>    <guid>https://segmentfault.com/a/1190000048465286</guid>    <pubDate>2026-12-15 18:02:25</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>作者：刘军、巳酉</p><h2>Durable Runtime 概览</h2><p><strong>Durable Runtime 是 Agent 的持久执行层，让一项长程任务在用户断线或执行进程退出后仍能接着做下去。</strong> Harness 驱动模型推理和工具调用，Runtime 为每项受理的任务（Turn）保存执行进度、已确认的结果和等待条件。等待工具结果、子 Agent 或人工审批时，执行实例可以释放资源。条件满足后，兼容实例可以从最近提交的状态接续同一任务。用户也可以随时从另一台设备回到原会话，查看进度、补充要求或取消任务。</p><p>本文将以开源 AgentScope Durable 为基础，深入讲解 Durable 核心架构、基本工作流程、为 Harness 提供的核心能力及应用场景。本文所讲内容适用于企业业务垂直 Agent、Agent 平台、Personal Agent 等应用开发场景。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465289" alt="image" title="image"/></p><h3>▍<strong>1.1 总体架构 -- 与 Agent Harness 是什么关系</strong></h3><p>Durable 可以直接嵌入应用进程。HarnessAgent 负责模型推理、工具选择和权限检查。<code>DurableRuntime</code> 负责受理和调度 Turn，通过 <code>SessionBackend</code> 保存执行记录。<code>AgentScopeAdapter</code> 将两者连接起来，根据 Thread 绑定的 Agent 定义构建 HarnessAgent，并接入原生执行日志，使 Agent 能从已提交的位置继续。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465290" alt="image" title="image" loading="lazy"/></p><ol><li><strong>受理与调度。</strong> 应用通过 Session 或 Thread 提交请求。后端持久受理后返回 Turn ID。有可用容量时，Runtime 领取已就绪的任务，由 Adapter 驱动 Agent 执行。</li><li><strong>推理与等待。</strong> Agent 可以执行多轮推理和工具调用。需要审批、外部工具结果或信号时，Durable 保存等待条件和恢复位置。执行实例可以释放本次调用占用的容量，处理其他就绪任务。</li><li><strong>恢复与完成。</strong> 等待条件满足后，兼容实例可以领取已就绪的原 Turn，将已确认的结果交回 Agent，继续推进任务。恢复需要实例能够访问原后端、匹配的 Agent 定义及所需的工具环境。</li></ol><p>工具可以在 Harness 内直接执行，也可以通过执行器访问已有的远程服务。需要隔离工具环境或独立扩缩容时，可以选择 <strong>Brain / Hands 分离部署</strong>。在这种部署中，Brain 推进 Turn，Hands 执行指定工具。双方使用同一个执行 ID 交接命令和结果。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465291" alt="image" title="image" loading="lazy"/></p><h3>▍<strong>1.2 核心价值 -- 为 Harness 带来哪些核心价值</strong></h3><p>Harness 保存对话上下文并驱动 Agent 执行。Durable 进一步记录请求是否已受理、外部操作是否已有结果，以及 Agent 是否已应用该结果。应用可以据此决定重连后展示什么、重启后从哪里继续，以及哪些外部操作仍需核实。</p><h4>1.2.1 用户可以做什么</h4><ul><li><strong>提交与重连。</strong> 提交后即可离开。重新打开同一任务，可以查看当前进度、等待原因和最终结果。如果受理回执丢失，应用可在同一 Thread 上使用原请求 ID 和相同输入重试，找回已受理的 Turn。</li><li><strong>调整当前任务或安排后续任务。</strong> 补充指令可以在当前 Turn 的执行边界生效。独立的后续请求进入队列，开始前可以编辑或撤回。</li><li><strong>控制执行。</strong> 用户可以请求暂停、恢复或取消任务。暂停在 Agent 可以保存进度并交还执行权的边界生效，已经发出的工具调用可能继续执行。Turn 进入暂停状态后，即使结果到达，也会等待用户恢复。</li><li><strong>跨端审批。</strong> 有权限的用户可以在其他客户端查看并答复待处理的审批。Durable 将决定关联到原工具调用，参与者可以观察同一任务的后续进度。</li></ul><h4>1.2.2 开发者可以做什么</h4><ul><li><strong>恢复中断的执行。</strong> 兼容实例可以复用已保存的模型决定与工具结果。对于外部效果不确定的操作，应用可以通过工具提供方查询原操作，或由授权人员核实，再将确认结果交回原调用。</li><li><strong>定义可恢复的工具。</strong> 开发者声明工具的业务阶段、等待条件和截止时间。Durable 保存阶段进度，接收回调或在到期后调度。应用还可以保存后续 Turn 可读的业务状态。</li><li><strong>提供一致的进度视图。</strong> 客户端可以先读取当前快照，再订阅后续事件，断线后补读已提交的变化。任务图支持查询模型调用、工具执行、委派关系和阻塞原因。</li><li><strong>跟踪子 Agent 的工作。</strong> 父任务可以等待子任务结果，也可以先完成当前答复，再由后台任务触发后续处理。Durable 保存委派关系和结果的交付位置，使接手实例仍能找到原任务。</li></ul><h3>▍<strong>1.3 核心概念</strong></h3><p>Session、Thread 和 Turn 确定任务属于哪个会话、使用哪段上下文以及在处理哪次请求。Run 和 Step 记录 Agent 实际执行了哪些工作。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465292" alt="image" title="image" loading="lazy"/></p><ul><li><strong>Session</strong> 是业务会话，由 namespace 和 <code>sessionId</code> 标识。它包含主 Thread 和按需创建的其他 Thread，并提供会话范围的公共时间线。</li><li><strong>Thread</strong> 绑定 Agent 定义，维护独立的对话上下文和 Turn 队列。同一 Thread 按序推进 Turn。队首等待或暂停时，后续 Turn 继续排队。不同 Thread 可以并行。</li><li><strong>Turn</strong> 是一次被持久受理的完整任务，通过 <code>turnId</code> 查询和控制。一个 Turn 可以经历多轮模型推理，每轮可以直接生成答复，也可以请求一个或多个工具。</li><li><strong>Run</strong> 是 Agent 为某个 Turn 发起的一次实际调用。尚在排队的 Turn 可以没有 Run。同一 Turn 在中断或等待后再次调用 Agent 时，会产生新的 Run。</li><li><strong>Step</strong> 是 Run 内可定位的执行步骤，关联模型请求、工具调用或结果应用。恢复时可以用一个 Step 将已有工具结果交回 Agent，再在后续 Step 发起模型请求，因此 Step 数和模型调用次数可以不同。</li></ul><h4>1.3.1 执行身份与恢复</h4><table><thead><tr><th><strong>对象</strong></th><th><strong>接手时的行为</strong></th></tr></thead><tbody><tr><td>Session、Thread、Turn</td><td>沿用原来的身份与队列位置。客户端重新连接只恢复观察，执行进度仍以原 Turn 为准。</td></tr><tr><td>Run、Step</td><td>接手实例实际调用 Agent 时创建新的 <code>runId</code>，后续步骤获得新的 <code>stepId</code>。之前的 Run 和 Step 保留在同一 Turn 的执行历史中。</td></tr><tr><td>工具调用与外部执行</td><td><code>callId</code> 标识原工具调用，已交给执行器的操作由 <code>executionId</code> 标识。恢复时沿用原操作身份。工具记录的 <code>origin</code> 指向发起调用的 Run 和 Step，<code>appliedAt</code> 指向结果进入 Agent 上下文的位置，两者可以分属不同 Run。</td></tr></tbody></table><h4>1.3.2 状态与恢复记录</h4><table><thead><tr><th><strong>概念</strong></th><th><strong>职责</strong></th></tr></thead><tbody><tr><td>Agent 定义与绑定</td><td>Thread 固定 Harness 名称、定义版本和状态版本，Runtime 据此匹配可接手的适配器。</td></tr><tr><td>Checkpoint 与 Commit</td><td>Checkpoint 标记已保存的恢复位置，Adapter 根据 Thread 的原生日志和检查点恢复执行上下文。可恢复工具还可以在一次原子提交中保存下一阶段、等待条件和业务状态。</td></tr><tr><td>Interaction 与 Signal</td><td>Interaction 表示需要答复的交互，答复绑定到原交互。Signal 将外部事件交给指定 Turn，可唤醒正在等待匹配信号的工具。</td></tr><tr><td>工具阶段与 ThreadState</td><td>阶段记录一次工具调用的私有进度。<code>defineTool</code> 定义可恢复工具，<code>defineTask</code> 可复用其中的阶段逻辑。ThreadState 保存同一 Thread 的多个 Turn 可以共享的业务状态。</td></tr><tr><td>历史、事件与任务图</td><td>Thread 历史保存公开消息，Session 事件记录对外可见的变化。<code>turn.taskGraph()</code> 展示单个 Turn 的执行关系和等待状态。</td></tr></tbody></table><h2>基本工作流程</h2><p>以客服工单为例。服务启动时准备好 Agent，用户第一次打开工单时，应用为它创建会话。工单可以持续多轮，每次提交的请求都有自己的 Turn ID。</p><h3>▍<strong>2.1 创建 Agent 并启动 Runtime</strong></h3><p>先用 <code>ReActAgent.builder()</code> 定义处理工单的 Agent。<code>forReAct</code> 把创建 Agent 的方式交给 Runtime，<code>harness</code> 为这份定义注册名称和版本。服务启动时调用一次 <code>start()</code>，执行实例就会开始领取可处理的任务。这里的 <code>model</code> 是应用已配置的模型，<code>dataDir</code> 是重启后仍能访问的持久目录。</p><pre><code>var adapter = AgentScopeAdapter.forReAct(
-        binding -&gt; ReActAgent.builder().name("assistant").model(model), Map.of());
-var runtime = DurableRuntime.builder()
-        .backend(LocalBackend.open(dataDir))
-        .harness("assistant", "v1", adapter)
-        .build();
-runtime.start();</code></pre><h3>▍<strong>2.2 创建 Session</strong></h3><p>用户第一次打开工单 <code>ticket-42</code>。应用用业务命名空间和工单号组成稳定的 <code>SessionKey</code>，创建会话并绑定刚注册的 <code>assistant</code>。同一张工单的后续消息可以沿用这个 Session。</p><pre><code>var key = new SessionKey("support", "ticket-42");
-var session = runtime.createSession(key, "assistant");</code></pre><h3>▍<strong>2.3 提交请求</strong></h3><p>用户发来一条消息。应用为这条消息分配请求号，调用 <code>submit</code>。方法返回时，Runtime 已持久受理请求，应用就可以把 <code>turnId</code> 存到工单里，稍后凭它查询进度或取回结果。</p><pre><code>var turn = session.submit("message-1", "请确认收到这张工单。");
-var turnId = turn.turnId();</code></pre><p><code>message-1</code> 由应用生成。如果受理回执丢失，在同一个 Thread 中用原请求号和相同内容重试，会得到原来的 Turn。用户再发一条新消息时，应用分配新的请求号。</p><h3>▍<strong>2.4 跟踪请求进度</strong></h3><p>工单页面只关心刚提交的请求，可以直接订阅 <code>turn</code>。默认订阅先读取这个 Turn 仍保留的已提交事件，再跟踪后续进展，因此提交之后才打开页面，也能看到之前发生的状态变化。</p><pre><code>var subscription = turn.subscribeEvents(EventStreamOptions.defaults(), event -&gt; {
-    if (event instanceof SessionStreamEvent.Committed committed) {
-        System.out.println(committed.event().type());
-    }
-});</code></pre><p>一次成功的请求会依次看到 <code>turn.queued</code>、<code>turn.started</code> 和 <code>turn.succeeded</code>，分别表示已入队、已开始执行和已完成。用户关闭页面时调用 <code>subscription.close()</code> 即可停止观察，后台任务会继续执行。</p><h3>▍<strong>2.5 重启后恢复同一个 Turn</strong></h3><p>如果承载 Agent 的进程退出，新进程用原来的 <code>dataDir</code>、Agent 名称和兼容版本按第 2.1 步启动 Runtime。Runtime 负责领取可以继续推进的任务。应用只需凭工单里保存的 Session 标识和 Turn ID 找回原请求，无需再次提交消息。</p><pre><code>var restoredSession = runtime.getSession(key);
-var restoredTurn = restoredSession.getTurn(savedTurnId);
-var result = restoredTurn.await(Duration.ofMinutes(1)).toCompletableFuture().join();
-System.out.println(result.turnId() + " " + result.status());</code></pre><p><strong>怎样确认是接着处理原任务？</strong> 用一个需要等待工具的请求验证。后文的沙箱示例在 Turn 进入 <code>WAITING</code>、工具仍在运行时记下 <code>turnId</code> 并退出第一个进程。重启后，Agent 取得原沙箱作业的输出 <code>recovered</code> 并完成回复。此时 <code>result.turnId()</code> 与重启前保存的 ID 一致，状态从 <code>WAITING</code> 变为 <code>SUCCEEDED</code>，最终回复也用到了那次工具调用的结果。</p><h2>Durable Runtime 作为基础设施提供哪些能力</h2><h3>▍<strong>3.1 持久运行</strong></h3><p>Agent 要处理的实际任务往往要运行很久，用户发送一个任务到 Agent 后：</p><ol><li>用户可能随时离开，比如关掉会话页面。</li><li>后台处理任务的 Agent 实例可能随时被销毁，比如新版本发布导致的重新部署、异常宕机等。</li><li>有些工具可能会执行几分钟甚至数个小时，Agent 要能在任何时候接收工具结果并继续推理。</li></ol><p><strong>客户端断开，后台继续处理。</strong> 关掉网页或手机掉线，只会结束这个客户端的订阅。正在推理的 Agent 继续推理，已接单的工具继续执行。用户稍后从另一台设备打开同一张工单，就能看到原 Turn 最近一次已提交的进度。任务已经完成，就能直接读到最终回复。任务若停在“等待发布审批”，有审批权限的用户可以处理原来的请求。</p><p><strong>Agent 进程退出，其他兼容实例可以自动接管。</strong> 执行到一半的 Agent 即使崩溃，原 Turn 和已提交的进度仍在。原实例的执行权释放或租约到期后，任何连接同一持久后端、能运行相应 Agent 定义并访问所需资源的实例，都可以认领已经就绪的工作。接手的可以是已有副本，也可以是刚启动的新实例，无需用户再发一次“继续”。暂时没有可用实例时，需要 Agent 推进的下一步会等到实例上线。用户此时仍能查到原任务最后确认的状态。</p><p><strong>工具仍在运行时，由工具执行方把作业做完。</strong> 以独立沙箱中的回归测试为例，工单的 Turn 可以是 <code>WAITING</code>，沙箱中的测试同时是 <code>RUNNING</code>。等待期间可以释放 Agent 实例。沙箱产出结果后，Runtime 把结果记到原工具调用上，再由可用的 Agent 继续分析。用户中途回来，会看到工单在等哪项测试。测试完成、Agent 分析结束后，已确认的测试结果和回复都可以在原任务下查看。这个行为依赖沙箱或远程服务能够独立运行。进程内的本地函数会随 Agent 进程一起停止，Turn 仍然保留，函数内尚未保存的计算进度则会丢失。</p><h3>▍<strong>3.2 中断与恢复</strong></h3><p>Agent 中途退出后，Runtime 会根据已保存的执行记录，让接手的实例继续处理同一个任务。能从哪里接着做，要看上一步有没有留下完整结果，以及发出的操作是否可能已经生效。</p><h4>3.2.1 请求和模型推理</h4><p>请求发出后没收到确认，可以在原对话中用同一请求号和相同内容重提。Runtime 会找到已经受理的任务，只有尚未受理时才创建任务。</p><p>模型推理中断时，屏幕上出现的半段文字只是预览。完整回复已经保存，就直接用它继续回答或调用工具。若没有保存完整回复，且该请求可以重试，Agent 可以用这一步保存或能还原的输入重新请求模型。新回复可能不同，也可能再次计费。</p><h4>3.2.2 工具执行与结果返回</h4><p>工具迟迟没有回执，可能是它仍在运行，也可能是它已经做完，只是结果没传回来。Runtime 保留原工具调用，执行方据此查证，再决定下一步。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465293" alt="image" title="image" loading="lazy"/></p><p>工具结果已经保存时，只需补上后续步骤。执行方可以补送原结果。如果 Runtime 已经收到，接手的 Agent 就用这份结果继续推理。多个工具并行时，各自从上次确认的位置继续。如果工具随进程退出又没留下结果，只有确认重做安全时才会重试，否则保留待核实状态。</p><h4>3.2.3 审批、回调和子任务</h4><p>等待人工审批、外部回调或定时器时，Runtime 会记下等待事项和原定期限。接手实例继续等原来的答复，已经收到的直接使用。等待子任务时，也会按已有记录查询同一个子任务的进展或结果。已暂停的任务仍需用户主动继续。若用户已请求取消，还须核实已发出的工具操作是否停止或完成。</p><h4>3.2.4 最终答复与恢复边界</h4><p>最终答复已保存但任务还没标记完成时，接手实例会用原答复完成收尾。若任务已经结束，只是客户端漏收通知，重新打开原会话即可查看结果。</p><p>恢复依赖原执行记录和任务所需的工作区仍可访问。重启会沿用已有的重试次数，达到上限后停止自动重试。</p><h3>▍<strong>3.3 会话管理</strong></h3><p>你把问题发给 Agent，收到受理确认后就可以离开，不必等它答完。即使关闭网页或手机断网，已经提交的问题也会在后台排队、处理。稍后回到原来的对话，仍然可以看进展、读答复、接着问。</p><p><strong>换一台设备，能看到什么？</strong> 在手机或电脑上打开你有权访问的同一会话（Session），就能看到问题还在排队、Agent 正在处理，还是在等你确认。如果任务已经完成，可以直接读到完整答复。会话事件流让页面先显示当前进度，再跟随后续变化。短暂断线后会补上错过的进展，离开较久时也能从最新状态接上。逐字输出是实时预览，重连后以保存的完整消息为准。</p><p><strong>什么时候接着问，什么时候另开会话？</strong> 如果后一个问题依赖前面的回答，就在同一段对话里追问。每个新问题算一轮任务（Turn），默认按发送顺序处理。比如先请 Agent 比较几个方案，再让它“把刚才的结论整理成表格”，第二个要求会排在第一个后面。如果前一个任务还在等你批准，后一个也会等着。对于互不相关的事情，可以按需另开多个会话，让各个会话同时推进。</p><p><strong>想改的是当前任务，怎么办？</strong> 你可以给正在处理的任务补充要求（steer），比如“这次只比较成本”。Agent 会在下一次能接收指导时按新要求继续，已经发出的工具调用可能仍会完成。你也可以主动取消任务（cancel）。还在排队的问题可以直接取消，已经调用外部工具的任务可能先显示“正在取消”，等 Agent 确认工具已经停止或完成，再显示最终状态。</p><p><strong>一件事由多个 Agent 分头做，结果去哪里看？</strong> 你仍然只需要在原会话里提问和收结果。主 Agent 可以把不同部分交给多个子 Agent 并行处理，每个子 Agent 用独立的对话分支（Thread）记住自己处理过的内容。主 Agent 可以等各部分结果到齐后汇总答复，也可以先答复，把耗时的子任务留在后台。之后再打开原会话，仍可查看这些子任务的进展和结果。</p><h3>▍<strong>3.4 工具执行环境</strong></h3><p>解析一段文本，可以直接在 Agent 进程里完成。读取用户笔记本上选中的文件、调用手机摄像头，或查询只有企业内网才能访问的数据，工具就要在能接触这些资源的地方运行。无论工具放在哪里，Agent 都按工具声明的参数发起调用，Harness 按同一套权限策略决定是否放行、是否需要用户批准。</p><p><strong>需要用户设备配合时，用回调式工具。</strong> 比如 Agent 需要一张现场照片，AgentScope Durable 会保存这次工具调用，记下正在等待手机返回拍摄结果。应用把请求交给手机，用户允许访问摄像头并完成拍摄后，应用调用 <code>turn.respondTool(requestId, interactionId, result)</code> 交回照片。这里的 <code>interactionId</code> 标识原来那次拍摄请求。即使等待期间 Agent 换了实例，新实例也能把照片接回原来的任务（Turn），继续回答用户的问题。</p><p><strong>异步长周期工具调用。</strong> 即使工具就在同一台机器上，仅仅因为它要运行很久，也值得把执行和等待分开。比如一项测试要跑二十分钟。Agent 发起调用，Runtime 保存这次调用和稍后继续推理所需的上下文，再把测试交给执行方。交接后，原 Turn 进入等待，Agent 可以结束本次运行，把推理资源让给其他就绪任务。测试在执行方独立进行。</p><p><strong>这就是 Brain–Hands 分工的一种典型用法。</strong> 图中 Brain 向右派发测试，Hands 跑完后沿着向左的箭头，按原调用标识主动回传结果。Runtime 先保存结果，等本轮所需结果到齐后重新调度同一个 Turn。可用的 Agent 实例接手，把结果放回原工具调用的位置，再调用模型分析测试报告。即使最初发起测试的实例已经退出，用户也无需再发一条“继续”。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465291" alt="image" title="image" loading="lazy"/></p><p>需要私网、专用凭据或沙箱时，可以像图中这样，把 Hands Worker 部署到对应环境。已有作业服务时，也可以通过 Executor 直接接入，由现有服务承担工具执行。适配器保存原作业号，将服务主动回传或按作业号查到的结果交回 Runtime。</p><p><strong>工具需要等业务回调，再做下一步时，可以把等待写进工具。</strong> 这和手机直接交回最终结果略有不同。比如一次发布已经有了编号 <code>releaseId</code>，发布系统稍后才给回执，工具收到后还要核对。AgentScope Java 开发版的 <code>DurableTool.defineTool</code> 可以把这两个阶段写在一起。</p><pre><code>var receipt = DurableTool.defineTool(schema, "v1", ctx -&gt; {
-    if ("start".equals(ctx.phase())) {
-        var id = ctx.arguments().required("releaseId").asText();
-        return DurableTool.await("verify", id, "x.release." + id,
-                ctx.now() + Duration.ofHours(4).toMillis());
-    }
-    if (ctx.timedOut()) return DurableTool.fail("等待发布回执超时");
-    var reference = ctx.signal().value().required("reference").asText();
-    return DurableTool.complete("已收到回执 " + reference);
-});
-var adapter = AgentScopeAdapter.forReAct(factory, List.of()).withDurableTools(receipt);</code></pre><p><code>await</code> 会记下下一步是 <code>verify</code>、要等哪条回执，以及等到什么时候。应用核验回调来源后，通过 <code>turn.signal(...)</code> 通知原任务。即使 Agent 在等待期间重启，也可以从核对回执这一步继续。如果阶段内还会触发外部写操作，重试前仍要确认原操作是否已经生效。</p><p>无论工具在哪里执行，应用都可以订阅同一条结构化会话事件流，看到工具何时被请求、是否在等用户授权或设备应答，以及结果何时返回。除了展示进度，应用也能据此把待办呈现在有权限的终端上。用户可以在电脑上发起任务，在手机上拍照，再回到电脑上读 Agent 根据照片给出的答复。</p><h3>▍<strong>3.5 多端协作</strong></h3><p>同一段对话可以有多个参与者。有人发起任务，有人只想看进展，也有人在 Agent 工作到一半时加入，和同事一起调整方向。大家可以从不同的客户端参与，接着处理同一项工作。一个人离开，只会结束自己这端的订阅，Agent 和其他参与者都可以继续。</p><p><strong>在聊天里发起任务，打开网页就能看它做到了哪一步。</strong> Agent 一边执行，Harness 一边把模型逐步生成的文字、工具调用等变化转成结构化事件。任务状态的变化和子 Agent 的进展也通过会话事件流传给各端。获授权的客户端可以订阅同一条对话分支（Thread），也可以订阅整个会话，跟踪各个分支。这样，即使 Agent 还在运行，你也能在网页上看到它正在调用哪个工具、哪些子任务已经完成，不必回到最初发消息的窗口等答复。</p><p><strong>中途加入，先看任务到了哪一步。</strong> 新加入的人可以先看一份当前快照，了解已经提交的消息、正在运行的工具、排队的任务，以及哪些事项还在等人处理。随后，界面沿着快照的位置接收新变化。短暂断线后，可以用上次处理成功的游标补读错过的进展。如果没有保存游标，或游标已超出事件保留期，就从最新快照接上。</p><p><strong>想改变方向时，分清是补充当前任务，还是安排下一件事。</strong> 有权限的参与者可以直接给正在执行的任务补充指令，Agent 会在下一次能接收输入时读到这条要求。要安排后续工作，就把新请求放进同一段对话的队列。能否旁观、补充指令或处理审批，分别由应用根据当前参与者的权限判断。各端读取同一份已提交的进展，可以看到哪些要求已经生效、哪些待办仍需处理。</p><p>远程客户端可以通过 AgentScope HTTP 宿主提供的 SSE 订阅已提交的变化，重连时用 <code>Last-Event-ID</code> 传回游标。Java 客户端使用 <code>subscribeEvents</code>，可以在同一个监听器中接收快照、后续事件和按需开启的实时预览。下面这段代码让第二个客户端在 Agent 工作期间加入。示例中的 <code>view</code> 代表应用自己的界面。</p><pre><code>var options = EventStreamOptions.builder()
-        .fromSnapshot()
-        .deltas(EventDeltaType.MESSAGE, EventDeltaType.TOOL_OUTPUT)
-        .build();
-var subscription = thread.subscribeEvents(options, event -&gt; {
-    if (event instanceof SessionStreamEvent.SnapshotReset reset) {
-        view.showSnapshot(reset.snapshot());
-    } else {
-        view.onEvent(event);
-    }
-});
-// 参与者给当前任务补充要求
-thread.getTurn(activeTurnId).steer(requestId, instruction);
-// 离开这段对话时，调用 subscription.close()</code></pre><p>每个客户端可以自己决定显示多少细节。只用于旁观的界面，显示任务状态和完整答复就够了。需要边生成边看时，还可以订阅模型生成的文字、工具参数或工具输出的增量。预览越多，传输的数据也越多。断线重连时可以补读已提交的事件，实时预览只在连接期间展示。需要核对模型消耗时，可以按一次运行（Run）查询已记录的 token 用量。</p><h3>▍<strong>3.6 上下文压缩管理</strong></h3><p>一次回归测试吐出三万行日志，下一轮推理真正需要的可能只有“导出第 1,001 条订单时少了一行”、失败用例和日志位置。调查持续几天后，既要给模型腾出窗口，又要让接手的 Agent 能回去核对这份证据。</p><p><strong>Harness 整理下一次模型输入。</strong> 启用相应配置后，过长的工具输出可以写入工作区，模型先看到预览和路径。对话达到消息数或 token 阈值时，Harness 把较早的交流压缩成摘要，保留近期消息以及成对的工具调用和结果。模型要核对某一行时，可以再读原文件。客户端看到的已提交消息和事件仍按各自的保留策略查询。</p><p><strong>Durable 保存任务进度。</strong> 摘要可以写“回归测试已结束”，新实例仍要从检查点和工具记录确认是哪次测试、结果是否已进入上下文。要跨机器打开完整日志，接手实例还必须能访问原工作区或持久制品。若某一步需要按原输入重试，保留当时实际采用的检索片段或可读回的版本引用。只保存查询词，第二天可能搜到另一份材料。</p><h3>▍<strong>3.7 让应用状态也能持久保存</strong></h3><p>Agent 重启后可以从上次工具调用的位置继续，但应用还需要知道业务走到了哪一步。界面上显示“等待回执”时，接手的实例还得知道等的是哪次发布。回执一旦核对通过，用户下次打开会话就应该看到“已确认”。这些信息可以由应用明确保存，恢复时也就不用从聊天记录里推断。</p><p><strong>把业务进度作为对话分支的状态保存。</strong> 在 AgentScope Java 中，应用可以用 <code>ThreadState</code> 为业务数据声明名称、版本、类型和初始值。同一对话分支（Thread）的多轮任务可以共享这些字段，例如用户选定的处理范围、已确认的材料版本、外部服务返回的编号。以 3.4 的发布工具为例，开始等待回执时，把发布编号和业务状态一起记下来。</p><pre><code>record ReleaseState(String releaseId, String status) {}
-var release = ThreadState.defineState("release", "v1", ReleaseState.class,
-        new ReleaseState("", "未开始"));
-// 在工具开始等待回执时
-var current = ctx.state(release);
-ctx.write(release, current.revision(), new ReleaseState(releaseId, "等待回执"));
-return DurableTool.await("verify", releaseId, "x.release." + releaseId, deadline);</code></pre><p><strong>让业务状态和执行进度一起生效。</strong> Runtime 把业务状态“等待回执”、要等待的信号和下一步核对回执的执行位置写在同一个事务里。提交前中断，业务状态和工具进度都停在上一次成功的位置。提交后中断，兼容的实例连回原持久存储，就能接着等同一份回执。写入时还会核对读到的修订号，避免旧实例用过期数据覆盖新进展。</p><p>回执核对通过后，工具可以在提交完成结果时把状态更新为“已确认”。应用重新打开原 Thread，用 <code>thread.state(release).value()</code> 就能读到最新的发布编号和状态。至于发布系统里是否真的执行成功，仍应以它的回执或查询结果为准。Durable 保存业务引用和已核实的结果，让接手的实例知道该去哪里核对、哪些步骤已经做完。</p><h2>生产部署架构</h2><h3>▍<strong>4.1 Durable Agent 与应用同进程部署</strong></h3><p>当工具可以在业务应用的权限和运行环境中执行时，会话 API、Durable Agent 和本地工具可以部署在同一个应用进程。图中的 Durable Agent 包含 AgentLoop 和嵌入式 Runtime。应用按需调用外部模型或业务 API，恢复所需的状态保存在进程外的 PostgreSQL 中。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465294" alt="image" title="image" loading="lazy"/></p><p><strong>一次请求怎样执行。</strong> 用户向会话 API 提交问题。进程内的 Runtime 将请求持久化，返回任务标识，再调度就绪的 Turn。Harness 驱动模型推理，按权限策略调用同一进程内的工具。用户可以通过应用的 SSE 入口持续接收进展，也可以先关闭页面，稍后从原会话查看结果。</p><p><strong>进程重启后怎样接续。</strong> 恢复仍以最近一次成功提交的状态为准。只部署一个实例时，后台任务在应用重启后继续。需要跨机器接管时，可以部署多个应用副本，共享 PostgreSQL。实例退出后，重启的实例或其他兼容副本连接同一存储，加载对应的 Agent 定义和工具绑定，并能访问任务所需的工作区，就可以在原租约释放或到期后接手就绪的任务。接手实例沿用同一个 Turn。已提交的模型回复、工具结果和应用业务状态可直接读回，仍在等待审批或回调的任务继续等待原来的条件。</p><p><strong>本地工具的故障边界。</strong> 进程退出时，正在运行的本地函数也会停止。已经保存的结果可以复用，函数仍在内存中的中间值会随进程丢失。缺少结果时，只有事先声明可安全重放的调用才允许自动重放。若工具可能已经改变外部系统的状态，先按原调用核实结果，再决定怎样继续。</p><h3>▍<strong>4.2 Brain–Hands 分离部署</strong></h3><p>Brain 运行 AgentLoop，调用模型，并按 Harness 的权限策略决定能否派发工具。Hands 在能访问所需网络、凭据和工作区的环境中执行工具。推理和工具执行可以分别扩容。长程工具运行期间，Brain 可以释放本次执行槽，处理其他 Thread 的就绪任务。原 Turn 保留在等待状态，同一 Thread 的后续请求仍按顺序排队。</p><p><strong>两端怎样接续同一次调用？</strong> Brain 在派发前持久保存工具调用、执行标识和恢复位置。Hands 按这个标识记录作业并回传结果。Runtime 保存结果，等本轮需要的结果到齐后，再由兼容的 Brain 接手原 Turn，把结果交回原工具调用并继续推理。下文两张图都采用独立的 Hands Worker。已有工具服务时，也可以通过 Executor 直接提交作业，保存作业号并跟踪结果。</p><p>两种部署都通过 Agent API 接收请求，通过公共 SSE 向用户推送会话进展。下面两张图展示工具调用的部署方式。Brain 和 Hands 共享 PostgreSQL，分别保存 Turn 的执行进度和工具的执行记录。两者之间用 SSE/HTTP 或 RocketMQ 传递命令和结果。</p><h4>4.2.1 SSE/HTTP 部署</h4><p>Agent API 将新请求作为一个 Turn 写入 PostgreSQL，Brain 从库中认领就绪的 Turn。工具环境中的 Hands Worker 主动连接私有 Hands 入口。Brain 发出命令后，入口沿这条 SSE 连接推给 Hands。Hands 先将命令记入执行账本，通过 HTTP POST 确认受理，完成后再用 POST 交回结果。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465295" alt="image" title="image" loading="lazy"/></p><p>这种形式适合工具节点在内网、可以主动向外建立连接的场景，也方便沿用现有 HTTP 基础设施。连接中断后，未确认的命令或结果可以补发，双方沿用原执行标识识别重复投递。</p><h4>4.2.2 RocketMQ 部署</h4><p>Agent API 将 Turn 写入 PostgreSQL，再向 RocketMQ 发布就绪消息。Brain 收到通知后，从数据库取得执行租约。调用工具时，Brain 向命令 Topic 投递请求，Hands 记入执行账本后确认消费，再通过更新 Topic 回传进度和结果。查询和取消走控制 Topic。工具是否完成，以执行记录和回传结果为准。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465296" alt="image" title="image" loading="lazy"/></p><p>这种形式适合已有 RocketMQ、需要缓冲突发工具请求，或希望按工具类型分别扩容 Worker 池的场景。消息积压期间，已受理的 Turn 和恢复位置仍保存在数据库中，工具池可以按自己的处理能力取走命令。</p><h2>应用场景</h2><p>Managed Agents 关注开发者怎样把 Agent 作为服务交付，Super Agent 关注多个 Agent 怎样对同一个目标分工，Personal Agent 关注用户交办的事情怎样跨时间、跨设备延续。三者可以叠加。个人助手可以运行在托管平台上，也可以把一项复杂工作委派给多个子 Agent。</p><h3>▍<strong>5.1 Managed Agents</strong></h3><p><strong>Managed Agents 面向把 Agent 嵌入业务产品的开发团队。</strong> 客服平台要跟进跨班次的服务请求，运营平台要按计划汇总数据，研发平台要在外部检查完成后继续评审。开发者定义 Agent 的指令、技能和工具，业务应用通过会话 API 提交请求、订阅进展和交回审批。平台负责让这些 Agent 在无人保持连接时也能运行。</p><p>业界的托管方案把三层能力组合在一起。Harness 组织上下文、调用模型并选择工具。运行时接收消息和定时触发，调度任务、保存进度并对外提供事件流。执行环境提供隔离的沙箱、文件系统和工具连接。平台在这三层之上接入团队的消息渠道、管理用户或服务账号的凭据，并区分个人记忆和团队共享记忆。这样，Agent 可以在会话里约定下次跟进时间，到时按原用户的权限工作，把结果送回原渠道。Claude Managed Agents 也把 Agent 定义、运行环境、会话和事件作为开发者可以直接操作的对象。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465297" alt="image" title="image" loading="lazy"/></p><p><strong>在 AgentScope 的架构里，Durable 是托管平台下方的持久执行层。</strong> 平台验证调用方身份，把业务请求关联到 Session。Runtime 保存请求并返回任务标识。执行实例通过 SDK 认领 Turn 并运行 Harness。遇到长程工具或人工审批，Runtime 记下等待对象和恢复位置，实例可以释放执行资源。结果到达后，兼容实例能接续原 Turn，用户仍从同一个会话 API 看到后续进展。</p><p>接入 Durable 后，客服、运营和研发产品可以复用同一套后台调度和故障接管机制。请求已经受理、响应却丢失时，调用方用原请求标识重试，就能找回同一个 Turn。客户端断线后，也可以从上次的游标继续读事件。平台团队可以把开发精力放在租户隔离、权限、渠道和沙箱配置上，实例的供给与扩缩由部署平台承担。</p><h3>▍<strong>5.2 Super Agent</strong></h3><p><strong>Super Agent 适合一个目标需要多个专业角色共同完成的业务。</strong> 在研发协作、复杂调研和跨部门服务中，资料核查、实施和评审可以分别推进，用户希望在一个主会话里补充要求、了解进展、拿到综合结论。Anthropic 公开的 Research 系统采用了这种分工。主 Agent 拆分研究问题，多个子 Agent 在各自的上下文里并行取证，主 Agent 汇总材料并判断是否需要继续调查。</p><p>在 AgentScope 的 Super Agent 架构中，主 Agent（Router）负责对话、目标和验收条件，执行委派的子 Agent（Worker）各有自己的上下文、工具和权限。详细过程留在子任务里，主会话接收结论、证据和产物引用。需要当轮结论时，父 Turn 可以等待子任务。工作可以独立推进时，异步委派会先返回任务标识，主 Agent 可以先答复用户。用户后来更改要求，也能沿原委派找到负责的 Worker。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465298" alt="image" title="image" loading="lazy"/></p><p><strong>Durable 保存的是派工关系，以及结果应当回到哪里。</strong> 每项异步委派在同一 Session 内拥有独立的子 Thread。子任务完成时，Runtime 一起保存结果和待投递的通知，再将通知送入父 Thread 并去重。如果主会话空闲且允许唤醒，结果可以触发新一轮推理；主会话正在等人工审批时，结果先保留，审批条件继续有效。</p><p>这样，主 Agent 与 Worker 可以在不同实例、不同时间运行。派工的实例退出后，已经提交的结果仍能送回原会话。团队可以专注于怎样分工、哪些证据足以验收，省去为每种 Worker 分别维护任务归属、轮询完成状态和重启后补发结果的逻辑。</p><h3>▍<strong>5.3 Personal Agent</strong></h3><p>Personal Agent 长期跟进一个人的日程、资料和待办。用户可能从桌面交办，在手机上确认，隔天才回来查看结果。OpenClaw 通过自托管网关把消息渠道接到个人助手，ChatGPT 中的 dots 则让用户跨端查看后台工作的进展。在 AgentScope 中，可以把会话和推理托管到云端，让用户的设备既能参与对话，也能按授权执行本地工具。</p><p><img referrerpolicy="no-referrer" src="/img/remote/1460000048465299" alt="image" title="image" loading="lazy"/></p><p><strong>云端托管会话推理，用户离开后工作仍能推进。</strong> 云端的 Harness 运行 AgentLoop、调用模型，Durable Runtime 保存这次请求的执行进度。用户合上电脑后，云端仍可处理已经提交的任务。遇到审批或设备回调时，Agent 可以释放执行资源。即使原实例已经退出，审批决定或工具结果到达后，兼容实例也能接手同一个 Turn，从已提交的进度继续。</p><p><strong>本地 Hands 执行需要设备权限的工具。</strong> 读取选定的本地文件、操作桌面应用或调用手机摄像头时，云端 Agent 发出工具请求，应用将请求路由到获授权的设备。设备上的 Hands 按本地权限执行，沿原调用标识回传结果。设备暂时离线时，Runtime 保留等待记录。依赖这份结果的工作等待设备返回，其他独立任务仍可推进。</p><p><strong>手机、桌面和消息入口共享同一段会话。</strong> 用户从任一获授权的入口打开同一个 Session，都能看到已提交的进展和待确认事项，再通过会话事件流跟随后续变化。用户可以换端补充要求、回应审批或取消任务。各端只需呈现同一份会话状态，无需各自维护任务副本。</p><p><strong>多个子 Agent 可以在同一个会话里并行办事。</strong> 主 Agent 在主 Thread 中跟进用户的目标，把可独立推进的工作分给子 Agent。每个子 Agent 在自己的 Thread 里保留上下文和进度。采用异步委派时，主 Agent 可以先回应用户，后台工作继续。Durable 记录每项委派与主 Thread 的关系，把已完成的结果可靠地送回原处。即使派工的实例已经重启，用户仍能在原会话得到汇总，无需逐个追问子任务。</p><p>个人记忆保存用户的偏好，Durable 保存具体每件事进展到了哪里、还在等谁，以及哪些结果已经交回。产品可以专注于做好个人记忆、设备授权和各端交互，把任务接续与结果投递交给同一套运行时。</p><h2>阿里云 AgentCore</h2><p><strong>AgentCore 是阿里云提供的智能体构建和治理平台。</strong> 提供 Agent 构建与运行、协作与治理、观测与评估三大核心能力，支持托管、纳管、注册三种接入方式，多来源 Agent 一站式统管。</p><p>AgentCore 管理身份、凭据、沙箱和弹性资源，Harness 负责推理与工具选择，Durable 保存执行进度、等待条件和结果。基于这些核心能力，用户离开会话后，已受理的任务仍能在后台持续推进。</p><ul><li><strong>持久运行与中断恢复。</strong> 请求受理后即可在后台执行。等待审批或长程工具时，执行实例可以释放资源。结果到达后，兼容实例从已提交的位置接续同一个 Turn，复用已确认的工具结果。长会话可以由 Harness 压缩上下文，恢复时读回已保存的摘要和应用显式提交的业务状态。</li><li><strong>多端会话与任务控制。</strong> 获授权的客户端可以打开同一会话，查看进度，断线后从上次的游标续读已提交的事件。用户可以在另一端补充指令、回应审批或取消任务，决定仍关联到原来的请求。</li><li><strong>工具执行与多 Agent 协作。</strong> 需要隔离环境或长时间运行的工具可交给独立执行器，在沙箱中执行或调用外部服务，再把结果交回原任务。主 Agent 也可以委派多个子 Agent 并行工作，由 Durable 保存委派关系，把各自的结果送回主会话。</li><li><strong>生产治理、观测与评估。</strong> 平台统一管理外部服务凭据并隔离会话资源。团队可以沿一次任务追踪模型和工具调用，核对 Agent 代表谁访问了哪些资源，再结合任务结果评估效果、调整配置。</li></ul><p>业务团队可以在同一平台上构建托管 Agent 服务、协同工作的 Super Agent，以及跨设备使用的 Personal Agent，复用会话、执行和恢复机制。接入自定义 Harness 时，开发者通过适配层声明可恢复的位置和需要保存的状态，任务能从哪一步继续，取决于最近提交的检查点和业务状态。</p><p><strong>相关链接：</strong></p><ul><li>访问官网了解 Durable 详情：<a href="https://link.segmentfault.com/?enc=vNCd58e7HNASwJ3rc14HUQ%3D%3D.RUYySduMeCZiRzXb%2FzHgLRf6hJxRg%2Bda4fpJ52t2VQU%3D" rel="nofollow" target="_blank">https://java.agentscope.io/</a></li><li>阿里云 AgentCore 产品概述：<a href="https://link.segmentfault.com/?enc=8NTxt4U992CdmC%2FcEbK%2F0Q%3D%3D.tX8b7C0OI%2B7Ndc2SdAa5jNYUb4ijCM601vjSP2K49MUytU73vuUnl%2BcyDf4P60arXa6ElHYGCKzp0JGgXKguhw%3D%3D" rel="nofollow" target="_blank">https://help.aliyun.com/zh/agentcore/agentcore-product-overview</a></li><li>钉钉搜索加入讨论群：“AgentScope 交流群4”群的钉钉群号：204640020210</li></ul>]]></description></item><item>    <title><![CDATA[抗体发现三条技术路线对比：周期、成本与适用场景全解析 内向的山羊_dDxQwd ]]></title>    <link>https://segmentfault.com/a/1190000048465332</link>    <guid>https://segmentfault.com/a/1190000048465332</guid>    <pubDate>2026-12-15 18:01:25</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>一个抗体项目做到第 10 周才发现路线走偏：靶点高度保守，小鼠免疫原性差，效价一直上不去。抗体发现CRO项目里，这类返工往往不是实验手法的问题，而是选路线时没把靶点、交付物和周期口径放在一起看。三条主流路线各有约束，先看差异，再谈怎么选。</p><h2>抗体发现CRO的三条路线有哪些？</h2><p>抗体发现要在巨大的序列空间里，找到同时满足结合、特异性、稳定性和下游工艺的分子。三条路线的根本差异，是多样性从哪里来、筛选在体内还是体外完成。</p><p><strong>路线1、动物免疫加杂交瘤</strong>：把抗原交给小鼠或兔，让免疫系统完成亲和成熟，再把脾细胞与骨髓瘤细胞融合，得到能持续分泌抗体的细胞株；多样性来自体内免疫库，重轻链天然配对。</p><p><strong>路线2、噬菌体展示</strong>：把抗体片段（scFv、Fab 或 VHH）的基因与噬菌体外壳蛋白融合，让抗体展示在噬菌体表面；基因型和表型绑在同一个颗粒上，通过在固相或磁珠上反复结合、洗涤、洗脱、扩增来富集，多样性来自文库，常见库容 10^8–10^11。</p><p><strong>路线3、单B细胞</strong>：从免疫动物或康复者样本中分选单个抗原特异性 B 细胞，直接扩增 VH/VL 基因，再在哺乳动物细胞里重组表达；它跳过融合，也跳过建库和淘选，保留天然配对。</p><p>实际项目里，抗原纯度不够或构象不对，三条路线都会给出假阳性或低亲和力结果。公开的技术资料，如擎科生物公开整理的路线说明，通常按“是否依赖动物免疫”来划分这三条路线。这个分法本身没问题，问题在于很多人把平台当成了完整流程。平台只是中间一段，前后的抗原质量和表达验证同样决定成败。</p><h2>动物免疫、噬菌体展示与单B细胞，3种方案如何匹配？</h2><p>把三条路线放进同一张表，差异会更清楚。周期一列要特别注意“从哪算起”，否则很容易拿免疫开始的时间去比建库开始的时间。</p><p><img referrerpolicy="no-referrer" src="https://image-static.segmentfault.com/206/102/2061027973-6b210bdb5d018" alt="表格" title="表格"/></p><p>这个分法比周期时好用，比成本时会漏掉建库的固定投入。实际选型时，表只能帮你排除明显不合适的选项，最后还要回到项目必须保住的那个约束。业内一类做法，如擎科生物公开的路线图，会把单B细胞和杂交瘤都归到“依赖免疫”的一侧，把噬菌体展示放在“全体外”的一侧。</p><h2>周期和成本如何评估？</h2><p><strong>1、周期评估：</strong></p><p><strong>杂交瘤的 3–6 个月</strong>，通常从首次免疫算到获得稳定克隆；</p><p><strong>噬菌体展示的 4–8 周</strong>，多数从文库开始淘选算起，不包括几个月的建库；</p><p><strong>单B细胞的 1–2 个月</strong>，往往从免疫或样本采集算到拿到序列。</p><p>三个数字并排，很容易高估单B细胞的速度：没有现成文库时，噬菌体展示要先花几个月建库，日历时间并不短。</p><p><strong>2、成本评估：</strong></p><p><strong>杂交瘤的成本</strong>主要花在动物、融合和反复克隆化上，周期越长，人力占用越多；</p><p><strong>噬菌体展示的钱</strong>主要花在文库构建和质量控制上，文库建成后能反复用于不同靶点，单靶点边际成本会下降，但只为一个大靶点从头建库时，固定成本很难摊薄；</p><p><strong>单B细胞的钱</strong>主要花在分选设备、单细胞建库和重组表达上，项目数量少时单靶点成本偏高，靶点多了才容易摊平。</p><h2>抗体发现CRO如何在科研项目落地？</h2><ol><li>先定交付物。要细胞株，优先杂交瘤；要序列和天然配对，优先单B细胞；只要片段或快速探索，噬菌体展示够用。</li><li>再判靶点能不能免疫。常规蛋白、有明确种属差异，动物免疫可行；高度保守、毒性、低免疫原性或小分子半抗原，先考虑噬菌体展示。</li><li>对齐周期口径。问清楚报价从哪天算起，是否包含建库、免疫、重组表达和功能验证。不同起点的“周”没有可比性。</li><li>最后定验证深度。只做结合，ELISA 或 BLI 初筛即可；要做中和、阻断、内化，必须在分选或克隆阶段就设计功能读出，否则后面补实验会把周期拉回去。</li></ol><p>这套判断有几个明确的失效场景。靶点高度保守或是小分子半抗原，小鼠可能免疫耐受，效价上不去；只需要“能结合”，不需要功能，噬菌体展示的快速初筛足够；需要长期稳定供应，单B细胞给的是序列，后续仍要建立重组表达体系，杂交瘤给的是可冻存的细胞株，确定性更高；样本量极小或无法免疫，单B细胞从康复者样本直接分选是可行路径，但抗原特异性 B 细胞频率可能低于万分之一，分选前的富集和标记策略决定成败。还有一个常见失败模式：淘选轮次过多。3–5 轮通常足够富集，继续淘选会把多样性压掉，最后拿到的克隆亲和力不错，但表位单一，做双抗配对时没有可选的组合。这个坑在流程上看不出来，只有到序列分析阶段才会发现。</p>]]></description></item><item>    <title><![CDATA[大模型 API 聚合平台六家横评：定价、稳定性与接入体验 AI架构笔记 ]]></title>    <link>https://segmentfault.com/a/1190000048465067</link>    <guid>https://segmentfault.com/a/1190000048465067</guid>    <pubDate>2026-12-15 17:04:34</pubDate>    <description><![CDATA[<link rel="stylesheet" href="https://static.segmentfault.com/main_site_next/prod/_next/static/css/806ebfcba42cce9b.css" data-n-g=""> <p>"聚合平台"解决了多模型接入的麻烦，但平台之间差异很大：有的便宜但不稳，有的稳但贵，有的模型多但文档差。这篇用一套统一方法横评，帮你按自己的场景选，而不是看谁广告打得响。</p><p><img width="723" height="405" referrerpolicy="no-referrer" src="/img/bVdrv8z" alt="image.png" title="image.png"/></p><h2>一、评测维度怎么定</h2><p>我用了五个维度，每个都用可复现的方法测：</p><table><thead><tr><th>维度</th><th>测量方法</th><th>权重建议</th></tr></thead><tbody><tr><td>定价口径</td><td>同模型同输入输出量比价</td><td>高</td></tr><tr><td>模型覆盖</td><td>是否含你需要的模型</td><td>高</td></tr><tr><td>稳定性</td><td>一周成功率与延迟 P95</td><td>高</td></tr><tr><td>接入体验</td><td>文档、SDK、错误提示</td><td>中</td></tr><tr><td>成本归因</td><td>是否支持按标签统计</td><td>中</td></tr></tbody></table><p>价格以各平台实时公示为准，本文只讲方法不写死数字，避免过期误导。</p><h2>二、定价：看清口径再比</h2><p>同一个模型，不同平台报价方式可能不同：按输入/输出分别计价、是否含缓存折扣、是否有最低消费。比价时务必统一到"完成同一个任务的总成本"，而不是盯单价。输出长度往往是成本大头，长输出应用要特别关注输出单价。</p><h2>三、稳定性：比参数更重要的是成功率</h2><p>一个便宜但时不时 429/超时的平台，实际体验很差。建议连续一周记录：</p><ul><li>请求成功率；</li><li>首 Token 延迟与 P95；</li><li>高峰期是否限流；</li><li>故障时的降级能力。</li></ul><p>稳定性数据比跑分更能反映生产可用性。</p><p><img width="723" height="873" referrerpolicy="no-referrer" src="/img/bVdrv8B" alt="image.png" title="image.png" loading="lazy"/></p><h2>四、接入体验与成本归因</h2><p>好的聚合平台应该做到：一套接口切换所有模型、错误提示清晰、文档能直接抄。成本归因同样重要——能按业务线打标签统计 Token，才能找出成本大头针对性优化。</p><p>以极智算API大模型调用为例，多模型统一接入后可按任务动态路由，把简单分类交给轻量模型、复杂推理交给旗舰模型，配合用量统计，成本结构一目了然。如果业务需要数据完全不出内网，极智算GPU租赁提供的自建算力可承接推理，与云 API 形成混合方案。</p><p><img width="723" height="377" referrerpolicy="no-referrer" src="/img/bVdrv8G" alt="" title="" loading="lazy"/></p><h2>五、按场景选型建议</h2><ul><li><strong>个人开发者/小团队</strong>：优先接入体验好、按量计费灵活的平台；</li><li><strong>中型应用</strong>：重点看稳定性与成本归因，选支持路由的平台；</li><li><strong>企业级生产</strong>：考虑 SLA、私有化与混合部署能力。</li></ul><h2>六、常见问题</h2><p><strong>Q：聚合平台会不会中途涨价？</strong><br/>A：会，所以要做成本监控，并保留多平台切换能力，不要把鸡蛋放一个篮子。</p><p><strong>Q：统一网关会不会增加延迟？</strong><br/>A：通常很小，但高并发下要测实际 P95，确认网关本身不是瓶颈。</p><p><strong>Q：数据隐私怎么保障？</strong><br/>A：敏感数据优先私有化或选有明确数据承诺的平台，必要时走自建推理。</p><h2>结语</h2><p>选大模型 API 聚合平台，别只看价格表。定价口径、稳定性、接入体验和成本归因一起看，才能选到真正适合自己场景的平台。用数据说话、保留切换能力，是长期控成本的关键。</p>]]></description></item>  </channel></rss>
+    return None</code></pre><h3>六、工程化细节：日志、监控与配置</h3><p>代理池上线后，可观测性比功能本身更重要。建议记录：代理池可用数量、平均延迟、检查失败率、业务请求成功率、重试次数分布。可用数量骤降或失败率上升时触发告警，便于及时补充代理或调整策略。</p><p>配置项应集中管理：检查间隔、超时时间、评分权重、轮换粒度、重试上限、熔断阈值。不同采集任务可以使用不同的代理池分组，避免互相影响。</p><p>最后提醒：代理池是工程手段，不是合规替代品。采集前确认目标站点条款与 robots 协议，控制请求频率，尊重站点资源。把代理池用于提升任务稳定性和可维护性，而不是用于任何干扰站点正常服务的行为，这才是长期可用的实践方式。</p>]]></description></item>  </channel></rss>
