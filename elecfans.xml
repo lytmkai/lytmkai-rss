@@ -1,4 +1,576 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[岚图梦想家9右舵版在中国香港正式上市]]></title>    <link>https://www.elecfans.com/d/9045553.html</link>    <guid>https://www.elecfans.com/d/9045553.html</guid>    <pubDate>2026-12-17 09:52:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0">  <channel>      <title>电子发烧友 - 最近文章</title>      <link>https://www.elecfans.com/article/special/</link>      <description>电子发烧友</description>      <generator>python elecfans.py @Pi20</generator>      <item>    <title><![CDATA[ELK Stack生产环境调优实战指南]]></title>    <link>https://www.elecfans.com/d/9045550.html</link>    <guid>https://www.elecfans.com/d/9045550.html</guid>    <pubDate>2026-12-17 09:49:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
+	日志集中管理：ELK St<a href="https://m.hqchip.com/app/1703" target="_blank"><u>ac</u></a>k 生产环境调优实战</p>
+<p style="text-indent:2em;">
+	ELK 装起来不难，难的是写到 500GB/天还不崩、查询能在 2 秒内返回、磁盘不会在凌晨三点告警。</p>
+<p style="text-indent:2em;">
+	很多团队的 ELK 在测试环境跑得挺好，一上生产就开始暴露问题：写入堆积、查询超时、磁盘爆掉、Logstash 背压到采集端丢数据。这些问题的根源往往不是“机器不够”，而是几个核心参数的默认值并没有为生产日志场景准备。Elasticsearch 的refresh_interval默认 1 秒，对搜索场景合理，对日志写入是浪费；分片数如果按“每个<a href="https://m.hqchip.com/ic/0" target="_blank"><u>索引</u></a> 5 个”一路开下去，几百个索引之后集群状态更新都会变慢；ILM 不配，热节点磁盘迟早被历史日志填满。</p>
+<p style="text-indent:2em;">
+	这篇文章按排查顺序 → ES 调优 → Logstash 调优 → Filebeat 调优 → ILM 与成本 → 验证闭环展开，每个调优点给出可执行的配置和判断依据，代码块均可按环境替换后使用。版本口径为Elasticsearch / Logstash / Filebeat / Kibana 8.x。</p>
+<p style="text-indent:2em;">
+	一、先定位瓶颈，再动手调参</p>
+<p style="text-indent:2em;">
+	ELK 调优最常见的错误是“凭感觉改参数”。正确的顺序是先看清瓶颈在哪一段：写入链路（Filebeat → Logstash → ES bulk）、查询链路（Kibana/A<a href="https://www.elecfans.com/tags/pi/" target="_blank"><u>PI</u></a> → ES search）、还是存储与生命周期（磁盘、分片、ILM）。</p>
+<p style="text-indent:2em;">
+	1.1 写入链路排查</p>
+<p style="text-indent:2em;">
+	写入瓶颈通常表现为 bulk 拒绝、wri<a href="https://www.elecfans.com/tags/te/" target="_blank"><u>te</u></a>线程池队列堆积、refresh 导致的段合并压力。先看集群健康和节点状态：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C1: 集群健康与节点概览（示例，需替换 ES 地址和<a href="https://bbs.elecfans.com/group_776" target="_blank"><u>认证</u></a>）
+curl -sk -u elastic:$ES_PASS"https://es01:9200/_cluster/health?pretty"
+curl -sk -u elastic:$ES_PASS"https://es01:9200/_cat/nodes?v&amp;h=name,heap.percent,<a href="https://www.elecfans.com/tags/ram/" target="_blank"><u>ram</u></a>.percent,<a href="https://m.elecfans.com/v/tag/132/" target="_blank"><u>cpu</u></a>,lo<a href="https://bbs.elecfans.com/zhuti_1472_1.html" target="_blank"><u>ad</u></a>_1m"
+curl -sk -u elastic:$ES_PASS"https://es01:9200/_cat/thread_pool/write,search?v&amp;h=node_name,name,active,queue,rejected"
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	write线程池的queue持续高位、rejected增长，说明写入端压力已经超过节点处理能力，优先考虑调大refresh_interval、控制 bulk 批次、检查副本数，而不是直接加节点。</p>
+<p style="text-indent:2em;">
+	1.2 查询链路排查</p>
+<p style="text-indent:2em;">
+	查询变慢要区分是“查询本身重”还是“分片太多导致合并开销大”。看分片规模和慢查询日志：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C2: 索引画像——大小、分片数、文档数（找出分片过多或过大的索引）
+curl -sk -u elastic:$ES_PASS"https://es01:9200/_cat/indices?v&amp;s=store.size:desc&amp;h=index,pri,rep,docs.count,store.size"
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	如果某个索引的pri（主分片数）远大于数据量所需，或者单分片体积超过 50GB，查询延迟和恢复速度都会明显劣化。</p>
+<p style="text-indent:2em;">
+	1.3 存储与生命周期排查</p>
+<p style="text-indent:2em;">
+	磁盘告警时不要急着删索引，先确认 ILM 是否在正常工作：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C10: 查看索引的 ILM 阶段与滚动状态（示例，替换索引名）
+curl -sk -u elas<a href="https://bbs.elecfans.com/group_715" target="_blank"><u>ti</u></a>c:$ES_PASS"https://es01:9200/logs-app-*/_ilm/expl<a href="https://www.elecfans.com/tags/ai/" target="_blank"><u>ai</u></a>n?pretty"
+curl -sk -u elastic:$ES_PASS"https://es01:9200/logs-app-000001/_settings?filter_path=**.lifecycle,**.refresh_interval,**.number_of_replicas&amp;pretty"
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	如果索引长期停留在hot阶段、min_age早已超过却没有进入w<a href="https://www.hqchip.com/app/1378" target="_blank"><u>arm</u></a>，问题在 ILM 策略或索引模板绑定，而不是存储本身。</p>
+<p style="text-indent:2em;">
+	二、Elasticsearch 调优</p>
+<p style="text-indent:2em;">
+	2.1 JVM 与内存：堆不是越大越好</p>
+<p style="text-indent:2em;">
+	ES 的 JVM 堆建议控制在物理内存的 50% 以内，上限一般不超过31GB，以保留足够的<a href="https://m.elecfans.com/v/tag/527/" target="_blank"><u>操作系统</u></a>页缓存给 Lucene 段文件使用。堆过大会导致 GC 停顿变长，反而拖垮写入和查询的尾延迟。生产环境优先使用 G1GC（8.x 默认即为 G1），通过jvm.options设置：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C3: jvm.options 关键片段（示例，需按节点内存调整）
+-Xms16g
+-Xmx16g
+-XX:+UseG1GC
+-XX:MaxGCPauseMillis=200
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	同时把indices.memory.index_buffer_size从默认的堆 10% 适当调高到20%，给写入缓冲区更多空间，减少频繁 refresh。但不要超过 30%，否则查询和聚合可用的堆会被挤占。</p>
+<p style="text-indent:2em;">
+	2.2 分片与副本：单分片 10–50GB，不要过小</p>
+<p style="text-indent:2em;">
+	Elastic 官方给出的分片大小目标是10GB–50GB，ILM rollover 的主分片触发阈值设在 50GB，10GB 为建议下限；同时单个分片文档数建议控制在2 亿以内。分片过小会带来大量不必要的元数据开销：主节点维护更多集群状态、堆内存消耗增加、查询时需要合并的分片结果变多。</p>
+<p style="text-indent:2em;">
+	分片数的计算方式很简单：预估索引总数据量 ÷ 30GB，向上取整即可。日志索引不需要一开始就设 5 个主分片，日增量 20GB 的索引1 个主分片就够。副本数在生产环境至少 1，但全量导入阶段可以临时设为 0，导入完成后恢复，避免写入时同步副本带来的磁盘和网络开销。</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C4: 分片巡检脚本——标出分片数异常或单分片过大的索引（示例，需改阈值和地址）
+#!/bin/bash
+ES="https://es01:9200"
+AUTH="elastic:${ES_PASS}"
+MAX_SHARDS=3
+MAX_SHARD_GB=50
+curl -sk -u"$AUTH""$ES/_cat/indices?h=index,pri,store.size&amp;s=store.size:desc"
+| awk -v maxs=$MAX_SHARDS-v maxg=$MAX_SHARD_GB'
+{
+ idx=$1; pri=$2; sz=$3;
+ g<a href="https://www.hqchip.com/app/1525" target="_blank"><u>sub</u></a>(/[^0-9.]/,"",sz);
+ unit=substr($3,length($3),1);
+ gb=sz;
+ if(unit=="m") gb=sz/1024;
+ if(unit=="k") gb=sz/1024/1024;
+ if(pri+0&gt;maxs) printf "[分片过多] %s pri=%s size=%s
+", idx, pri, $3;
+ if(pri&gt;0 &amp;&amp; gb/pri&gt;maxg) printf "[单分片过大] %s pri=%s size=%s
+", idx, pri, $3;
+}'
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	2.3 写入性能：refresh、bulk、translog 三件事</p>
+<p style="text-indent:2em;">
+	第一，调大refresh_interval。默认 1 秒 refresh 会频繁生成小段文件，段合并开销大。日志场景对实时性要求通常不高，设置为30s是安全且有效的起步值；全量导入时可以设为-1临时关闭，导入后恢复。</p>
+<p style="text-indent:2em;">
+	第二，控制 bulk 批次。单次 bulk 建议1000–5000 条文档，总大小5–15MB，不要超过 50MB；并发写入<a href="https://m.elecfans.com/v/tag/949/" target="_blank"><u>数控</u></a>制在节点 CPU 核心数的2–3 倍。</p>
+<p style="text-indent:2em;">
+	第三，translog 做权衡。默认每个请求都 fsync translog，保证不丢数据，但磁盘 IO 压力大。如果业务可以接受极少量数据丢失，可以设为异步刷盘：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# 写入型索引的 settings 片段（示例，仅适用于可容忍少量丢失的日志索引）
+index.refresh_interval: 30s
+index.translog.durability: async
+index.translog.sync_interval: 30s
+index.translog.flush_threshold_size: 1024mb
+index.number_of_replicas: 1
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	注意：translog.durability: async意味着节点宕机时可能丢失最近一个sync_interval内的数据，核心业务日志不要关闭同步刷盘。</p>
+<p style="text-indent:2em;">
+	2.4 查询性能：filter 缓存与线程池</p>
+<p style="text-indent:2em;">
+	把不需要相关性得分的条件全部放进bool.filter。filter 上下文不计算得分，结果会被 ES 缓存，相同查询可以直接命中缓存；must会计算得分且不缓存，日志检索场景大量使用时间范围、状态码、服务名过滤，放在filter里性能差异可以达到数量级。</p>
+<p style="text-indent:2em;">
+	线程池不要乱调。8.x 的search线程池队列默认是1000，write线程池队列是max(10000, <a href="https://www.hqchip.com/app/1381" target="_blank"><u>处理器</u></a>数 × 750)。队列持续堆积说明查询或写入已经超出当前容量，优先优化查询语句和写入批次，而不是盲目调大队列——大队列只是把拒绝变成排队，延迟会继续恶化。</p>
+<p style="text-indent:2em;">
+	2.5 冷热分层：让老数据待在便宜的盘上</p>
+<p style="text-indent:2em;">
+	冷热架构的核心是：热节点用 S<a href="https://m.hqchip.com/app/1522" target="_blank"><u>SD</u></a> 承载写入和近期查询，warm/cold 节点用大容量廉价磁盘承载只读历史数据，通过 ILM 自动迁移。如果所有数据都在同一层热节点上，存储成本会随日志保留周期线性上涨，而查询频率早已大幅下降。</p>
+<p style="text-indent:2em;">
+	三、Logstash 调优</p>
+<p style="text-indent:2em;">
+	3.1 先看 Flow Metrics，再调 worke<a href="https://www.elecfans.com/tags/rs/" target="_blank"><u>rs</u></a> 和 batch</p>
+<p style="text-indent:2em;">
+	Logstash 调优最容易踩的坑是“把pipeline.workers直接拉满”。官方调优指南明确指出：worker_utilization持续接近 100 说明 worker 已经被 filter/output 占满，此时加 workers 是否有效取决于插件类型——CPU-bound插件加 workers 到 CPU 用尽为止，继续加只会增加上下文切换导致吞吐下降；IO-bound插件加 workers 和 batch 通常有效，前提是下游没有背压。</p>
+<p style="text-indent:2em;">
+	两个核心参数的约束关系是：同时在处理中的事件数 =pipeline.workers×pipeline.batch.size。默认 batch.size 是 125，workers 默认等于 CPU 核数。如果下游 ES 已经出现 bulk 拒绝，增大 batch 只会让背压更快传导回输入端。</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C6: logstash.yml 关键调优参数（示例，需结合 CPU 和下游容量调整）
+pipeline.workers:8
+pipeline.batch.size:500
+pipeline.batch.delay:50
+# 磁盘队列可吸收短时背压，避免输入端立即阻塞；队列满后仍会传导背压
+queue.type:persisted
+queue.max_bytes:8gb
+queue.checkpoint.writes:1
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	3.2 filter 顺序与插件选择</p>
+<p style="text-indent:2em;">
+	Logstash 的瓶颈经常不在 workers，而在 filter。把grok放在dissect之后作为回退：dissect基于分隔符解析，性能远高于正则；只有dissect失败时才走grok，可以大幅降低 CPU 消耗。不必要的mutate、json解析和 DNS 反查要砍掉，DNS 反查在日志场景几乎总是负收益。</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C5: pipeline 配置片段——filter 顺序与死信队列（示例，需按日志格式调整）
+input {
+ beats { port =&gt; 5044 }
+}
+filter {
+ dissect {
+  mapping =&gt; { "message" =&gt; "%{ts} %{level} %{service} %{msg}" }
+  tag_on_failure =&gt; ["_dissect_fai<a href="https://www.hqchip.com/app/1721" target="_blank"><u>led</u></a>"]
+ }
+ if "_dissect_failed" in [tags] {
+  grok {
+   match =&gt; { "message" =&gt; "%{TIMESTAMP_ISO8601:ts} %{LOGLEVEL:level} %{DATA:service} %{GREEDYDATA:msg}" }
+  }
+ }
+ date { match =&gt; ["ts", "ISO8601"] }
+ mutate { remove_field =&gt; ["@version", "host"] }
+}
+output {
+ elasticsearch {
+  hosts =&gt; ["https://es01:9200"]
+  index =&gt; "logs-%{[service]}-%{+yyyy.MM.dd}"
+  user =&gt; "elastic"
+  password =&gt; "${ES_PASS}"
+  manage_template =&gt; false
+ }
+ # 输出失败的事件进入死信队列，避免静默丢失
+ dead_letter_queue { path =&gt; "${path.data}/dead_letter_queue" }
+}
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	manage_template =&gt; false是为了避免 Logstash 自动创建不符合规范的索引模板，生产环境应由统一的索引模板和 ILM 策略控制映射与生命周期。</p>
+<p style="text-indent:2em;">
+	四、Filebeat 调优</p>
+<p style="text-indent:2em;">
+	4.1 队列：默认内存队列扛不住短时抖动</p>
+<p style="text-indent:2em;">
+	Filebeat 的queue.mem.events默认值在 3200 左右。如果下游 ES 抖动 5 秒，而每秒产生的事件数超过队列容量，Filebeat 会阻塞读取，表现为“不丢但延迟快速拉大”。生产环境可以适当调大内存队列，或者在磁盘 IO 允许的情况下使用持久化队列吸收更长时间的背压：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C7: filebeat.yml 生产片段（示例，需按日志量和下游容量调整）
+queue.mem:
+events:8192
+flush.min_events:2048
+flush.timeout:1s
+output.elasticsearch:
+hosts:["https://es01:9200"]
+bulk_max_size:4096
+worker:4
+compression_level:3
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	bulk_max_size不建议超过 10000，worker与 ES 数据节点数或写入分片数大致匹配即可，过高会导致更多 bulk 被拒绝。</p>
+<p style="text-indent:2em;">
+	4.2 多行与字段裁剪：在采集端做减法</p>
+<p style="text-indent:2em;">
+	多行合并（如 <a href="https://m.elecfans.com/v/tag/852/" target="_blank"><u>Java</u></a> 堆栈）是 Filebeat CPU 和内存的常见消耗点。限制multiline.max_lines和multiline.timeout，避免异常长行拖垮 harvester。同时及时关闭长时间不活动的文件句柄，减少扫描和调度开销：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C7 补充：多行与扫描控制（示例）
+filebeat.inputs:
+-type:log
+ paths:["/var/log/app/*.log"]
+ multiline.pattern:'^d{4}-d{2}-d{2}'
+ multiline.negate:true
+ multiline.match:after
+ multiline.max_lines:200
+ multiline.timeout:1s
+ close_inactive:2h
+ ignore_older:48h
+ s<a href="https://www.hqchip.com/app/2004" target="_blank"><u>can</u></a>_frequency:15s
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	字段裁剪比 ES 端调优更省资源。在 Filebeat 的processors里 drop 掉不需要的字段，比让它们进入 ES 再通过 mapping 忽略要划算得多。</p>
+<p style="text-indent:2em;">
+	五、ILM 与成本控制</p>
+<p style="text-indent:2em;">
+	ILM 是日志集群成本控制的枢纽。一个典型的日志保留策略是：hot 7 天 → warm 30 天 → cold 90 天 → delete。hot 阶段接受写入、refresh 保持较低频率；warm 阶段force_merge合并段、副本数降到 1 或 0、设为只读；cold 阶段可以进一步降到 0 副本并迁移到廉价节点；到期删除。</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+// C8: ILM 策略示例（示例，需按保留周期和节点<a href="https://www.hqchip.com/tags" target="_blank"><u>标签</u></a>调整）
+PUT _ilm/policy/logs-retention
+{
+"policy":{
+ "phases":{
+  "hot":{
+   "actions":{
+    "rollover":{
+     "max_primary_shard_size":"50gb",
+     "max_age":"1d"
+    },
+    "set_priority":{"priority":100}
+   }
+  },
+  "warm":{
+   "min_age":"7d",
+   "actions":{
+    "forcemerge":{"max_num_segments":1},
+    "number_of_replicas":1,
+    "set_priority":{"priority":50},
+    "allocate":{"require":{"box_type":"warm"}}
+   }
+  },
+  "cold":{
+   "min_age":"30d",
+   "actions":{
+    "number_of_replicas":0,
+    "allocate":{"require":{"box_type":"cold"}}
+   }
+  },
+  "delete":{
+   "min_age":"90d",
+   "actions":{"delete":{}}
+  }
+ }
+}
+}
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	ILM 必须通过索引模板绑定到新创建的索引上，否则策略不会自动生效：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+// C9: 索引模板关键片段（示例，需与索引命名和 ILM 策略对应）
+PUT _index_template/logs-app-template
+{
+"index_patterns":["logs-app-*"],
+"template":{
+ "settings":{
+  "number_of_shards":1,
+  "number_of_replicas":1,
+  "refresh_interval":"30s",
+  "index.lifecycle.name":"logs-retention",
+  "index.lifecycle.rollover_alias":"logs-app"
+ },
+ "mappings":{
+  "dynamic":"strict",
+  "properties":{
+   "@timestamp":{"type":"date"},
+   "level":{"type":"keyword"},
+   "service":{"type":"keyword"},
+   "message":{"type":"text"}
+  }
+ }
+},
+"priority":200
+}
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	dynamic: strict在生产日志索引上是一个值得认真考虑的选项：它能阻止未知字段自动进入 mapping 导致索引膨胀和类型冲突，代价是写入端必须保证字段集合稳定。</p>
+<p style="text-indent:2em;">
+	六、怎么证明调优有效：监控与压测</p>
+<p style="text-indent:2em;">
+	调优不是改完参数就结束，必须有前后对比。核心观测指标按链路分：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<table style="margin:0px;padding:0px;border-collapse:collapse;table-layout:auto;width:auto;min-width:100%;"><thead><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><th style="border-width:medium medium 2px;border-style:none none solid;border-color:rgb(4,120,87);margin:0px;padding:6px 8px;font-size:15px;line-height:21px;text-align:center;background:none;color:rgb(19,64,52);letter-spacing:0.3px;min-width:100px;">
+				链路</th>
+			<th style="border-width:medium medium 2px;border-style:none none solid;border-color:rgb(4,120,87);margin:0px;padding:6px 8px;font-size:15px;line-height:21px;text-align:center;background:none;color:rgb(19,64,52);letter-spacing:0.3px;min-width:100px;">
+				指标</th>
+			<th style="border-width:medium medium 2px;border-style:none none solid;border-color:rgb(4,120,87);margin:0px;padding:6px 8px;font-size:15px;line-height:21px;text-align:center;background:none;color:rgb(19,64,52);letter-spacing:0.3px;min-width:100px;">
+				判断标准</th>
+		</tr></thead><tbody><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				写入</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				write 线程池rejected增量</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				调优后应趋近于 0</td>
+		</tr><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				写入</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				bulk 平均耗时与拒绝率</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				批次调整后不应恶化</td>
+		</tr><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				查询</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				searchqueue与rejected</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				队列持续高位说明查询过重</td>
+		</tr><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				查询</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				慢查询日志中 P95/P99 耗时</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				分片和 filter 调优后应下降</td>
+		</tr><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				存储</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				热节点磁盘使用率</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				ILM 正常时应在阈值内波动</td>
+		</tr><tr style="margin:0px;padding:0px;border:medium none;background-color:transparent;"><td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				Logstash</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				worker_utilization 、queue_backpressure</td>
+			<td style="border-top:medium none;border-right:medium none;border-left:medium none;border-bottom-style:solid;border-bottom-color:rgb(228,233,230);margin:0px;padding:6px 8px;font-size:15px;color:rgb(36,42,38);line-height:21px;text-align:center;min-width:100px;">
+				workers/batch 调整后背压应可吸收</td>
+		</tr></tbody></table><p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	压测脚本用于在测试环境验证写入吞吐和 bulk 批次是否合理：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C11: 批量写入压测脚本（示例，仅限测试环境使用）
+#!/bin/bash
+ES="https://es-test:9200"
+AUTH="elastic:${ES_PASS}"
+INDEX="logs-bench"
+BATCH=2000
+TOTAL=200000
+for((i=0; i<total i="" body="" j="" test="" event="" curl="" application="" awk="" print="" has="" errors="" done="" echo="" check="" cluster="" write="" queue="" and="" bulk="" latency="">
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	日常巡检可以固化为脚本，把健康、线程池、磁盘和 ILM 状态一次拉出来：</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<pre>
+# C12: 生产巡检脚本（示例，需按集群地址和阈值调整）
+#!/bin/bash
+ES="https://es01:9200"
+AUTH="elastic:${ES_PASS}"
+echo"=== cluster health ==="
+curl -sk -u"$AUTH""$ES/_cluster/health?pretty"| grep -E'status|number_of_nodes|active_shards_percent'
+echo"=== write/search rejected ==="
+curl -sk -u"$AUTH""$ES/_cat/thread_pool/write,search?v&amp;h=node_name,name,active,queue,rejected&amp;s=rejected:desc"|head-20
+echo"=== hot disk ==="
+curl -sk -u"$AUTH""$ES/_cat/allocation?v&amp;h=node,disk.used_percent,disk.avail"
+echo"=== ILM errors ==="
+curl -sk -u"$AUTH""$ES/_ilm/status?pretty"
+</pre>
+<p>
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	</p>
+<p style="text-indent:2em;">
+	上线检查清单</p>
+<p style="text-indent:2em;">
+	JVM 堆不超过物理内存 50%，上限 31GB，GC 使用 G1。</p>
+<p style="text-indent:2em;">
+	单分片控制在 10–50GB，主分片数按数据量计算而非沿用默认值。</p>
+<p style="text-indent:2em;">
+	日志索引refresh_interval日志索引 `refresh_interval` 调至 30s 或按场景调整，全量导入后可恢复。</p>
+<p style="text-indent:2em;">
+	bulk 批次 1000–5000 条 / 5–15MB，写入并发不超过 CPU 核心数 2–3 倍。</p>
+<p style="text-indent:2em;">
+	非核心日志索引可评估translog.durability: async非核心日志索引可评估 `translog.durability: async`，核心日志保持同步刷盘。</p>
+<p style="text-indent:2em;">
+	Logstash workers 与 batch 的乘积不超过下游可承受的 inflight 容量，persisted queue 已启用。</p>
+<p style="text-indent:2em;">
+	filter 优先dissect，grokfilter 优先 `dissect`，`grok` 作为回退；DNS 反查已关闭。</p>
+<p style="text-indent:2em;">
+	Filebeat 内存队列调大或启用持久化队列，多行max_lines和timeou<a href="https://www.hqchip.com/app/1522" target="_blank"><u>tF</u></a>ilebeat 内存队列调大或启用持久化队列，多行 `max_lines` 和 `timeout` 已设置。</p>
+<p style="text-indent:2em;">
+	ILM 策略已绑定索引模板，hot/warm/cold/deleteILM 策略已绑定索引模板，`hot/warm/cold/delete` 阶段与磁盘层级对应。</p>
+<p style="text-indent:2em;">
+	上线前用压测脚本验证 bulk 拒绝率，上线后用巡检脚本建立基线。</p>
+<p style="text-indent:2em;">
+	一句话总结：ELK 生产调优的优先级是ILM 与分片 → refresh 与 bulk → Logstash 背压控制 → Filebeat 采集裁剪 → 查询 filter 化。前两项决定集群能不能稳住，后三项决定稳定之后效率够不够高。每改一个参数，用巡检脚本留一次前后对比，调优才算闭环。</p>
+<p style="text-indent:2em;">
+	参考来源</p>
+<p style="text-indent:2em;">
+	Elastic 官方：Size your shards（分片 10–50GB，单分片 2 亿文档上限）</p>
+<p style="text-indent:2em;">
+	Elastic 官方：Thread pool settings（8.x search/write 队列默认值）</p>
+<p style="text-indent:2em;">
+	Elastic 官方：Tuning and profiling Logstash pipeline pe<a href="https://bbs.elecfans.com/group_65" target="_blank"><u>rf</u></a>ormance（workers/batch 与背压指标）</p>
+<p style="text-indent:2em;">
+	Elastic 官方：Create or update a lifecycle policy（ILM API 与阶段 action）</p>
+<p style="text-indent:2em;">
+	腾讯云<a href="https://bbs.elecfans.com/group_1231" target="_blank"><u>开发者</u></a>社区：Elasticsearch 倒排索引、分片与全链路调优（refresh、bulk、translog、副本）</p>
+<p style="text-indent:2em;">
+	阿里云：Logstash 性能问题排查（inflight count 与 back-pressure）</p>
+<p style="text-indent:2em;">
+	Filebeat 性能调优实践：队列、多行与输出批量</p>
+                                        </total></pre>]]></description></item><item>    <title><![CDATA[岚图梦想家9右舵版在中国香港正式上市]]></title>    <link>https://www.elecfans.com/d/9045553.html</link>    <guid>https://www.elecfans.com/d/9045553.html</guid>    <pubDate>2026-12-17 09:52:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
 	12月15日，以“Start The New VOYAH”为主题的岚图梦想家9右舵版香港发布会在香港故宫文化博物馆举行。岚图发布“暖心科技，可靠相伴”品牌主张和全球发展规划。“全球新一代科技旗舰MPV”岚图梦想家9右舵版同步上市，推出两款版型，分别售价109.9万港元和139.9万港元，是在港售价最贵的国产MPV，“岚图品牌挚友”张家辉共同完成新车揭幕仪式。此前，岚图汽车宣布王一博担任岚图品牌全球代言人，共启高端<a href="https://m.elecfans.com/v/tag/293/" target="_blank"><u>新能源</u></a>品牌新境。</p>
 <p style="text-indent:2em;">
 	岚图梦想家9右舵版以暖心科技守护每一位乘员，让车好开、安全、智能。新车搭载“世界第一，中国唯一”岚图虎踞底盘，配合双向10°后轮转向，让大车也能小巧灵活，让山路也能如履平地。采用五重后向追尾保护设计，成功通过110km/h超美标追尾碰撞测试，实现“座座皆安全”。智能语音交互功能精准识别语音指令，不同年龄段的用户都能轻松使用智能功能。</p>
@@ -3988,15 +4560,4 @@ PRU的信号有二级复用，除了看datasheet的Pinmux表，还要翻TRM的PR
 <p style="text-indent:2em;">
 	Mini LED COB量产技术平台：赋能高端显示</p>
 <p style="text-indent:2em;">
-	随着24.5英寸电竞显示器背光灯板顺利进入大规模量产，该领域27英寸（2304分区）高阶旗舰机型也在推进中。自2019年布局至今，鸿利显示的背光产品已实现从<a href="https://m.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>、显示器到车载、TV等全尺寸覆盖。面对不同终端产品对OD、分区与可靠性的差异化需求，公司依托共通的底层技术平台，持续将前沿技术转化为高一致性、大规模商业交付的能力，为全球高端显示产品赋能。</p>]]></description></item><item>    <title><![CDATA[京东方首获vivo 2026年度优秀质量奖双冠]]></title>    <link>https://www.elecfans.com/d/9044860.html</link>    <guid>https://www.elecfans.com/d/9044860.html</guid>    <pubDate>2026-12-16 17:04:00</pubDate>    <description><![CDATA[<p style="text-indent:2em;">
-	<span style="text-indent:2em;">12月15日，在vivo供应商质量表彰大会上，BOE（京东方）凭借在<a href="https://www.elecfans.com/tags/oled/" target="_blank"><u>OLED</u></a>产品质量、技术协同及<a href="https://www.elecfans.com/soft/data/72-74/" target="_blank"><u>品质管理</u></a>等方面的卓越表现，首次同时斩获vivo OLED与LCD优秀质量奖两项殊荣。此次获奖，充分体现了vivo对京东方产品品质、技术实力及协同交付能力的高度认可，彰显双方在高端显示领域持续深化合作取得的积极成果。</span></p>
-<p style="text-indent:2em;">
-	作为vivo供应商质量体系的重要奖项，优秀质量奖是对供应商产品品质及综合质量表现的认可。京东方此次获奖，既是双方长期合作的成果体现，也是京东方持续精进产品品质、提升质量管理能力、深耕技术创新的有力印证。</p>
-<p style="text-indent:2em;">
-	从技术创新到品质领跑，双方合作持续深化。2025年，京东方以出色的LCD产品品质荣获vivo LCD年度优秀质量奖，同时凭借OLED联合技术创新摘得vivo年度最佳创新奖；2026年，京东方首次同时荣获OLED与LCD优秀质量双奖，合作成果进一步延伸至量产质量与品质管理领域。两项荣誉的接续取得，体现了双方在技术创新、产品开发及质量保障等方面持续深化协同，推动创新成果不断转化为高品质产品。</p>
-<p style="text-indent:2em;">
-	自2020年双方首次在vivo X系列开启OLED项目合作以来，历经六年协同积累，京东方与vivo持续拓展合作深度与广度，逐步建立覆盖产品开发、质量验证、量产交付等环节的协同机制。双方通过落地北极星联合专项，将质量管控前置至方案设计、物料选型及工艺开发阶段，协同识别并解决潜在风险；同时建立整机与屏体联动质量体系，贯穿开发、验证、量产及交付全流程，推动质量管理模式由事后改善向前置预防转变，持续提升产品品质与交付稳定性。</p>
-<p style="text-indent:2em;">
-	与此同时，双方深度协同持续赋能旗舰产品创新，围绕旗舰显示体验、护眼性能、可靠性及低碳等方向，双方持续开展联合技术攻关。京东方为vivo 提供定制化柔性OLED显示解决方案，并供应旗舰机型屏幕；通过联合<a href="https://bbs.elecfans.com/zhuti_proteus_1.html" target="_blank"><u>仿真</u></a>、联合可靠性测试等协同机制，持续优化屏体性能与可靠性，为旗舰产品打造差异化显示体验提供有力支撑。在显示与护眼技术领域，双方持续推进高频全<a href="https://m.hqchip.com/app/1703" target="_blank"><u>DC</u></a>调光、低亮度SVM画质优化、全域护眼等技术迭代，进一步优化低亮度频闪控制、画面均匀度及色彩表现，在提升显示品质的同时兼顾用眼舒适体验，为消费者带来更加优质的显示体验。</p>
-<p style="text-indent:2em;">
-	面向未来，京东方将持续深化与vivo的合作，夯实全流程品质管控体系，不断提升柔性OLED技术创新与量产质量保障能力，积极协同vivo高端产品迭代升级，以技术创新和品质提升赋能智能终端发展，携手推动显示产业高质量发展。</p>]]></description></item>  </channel></rss>
+	随着24.5英寸电竞显示器背光灯板顺利进入大规模量产，该领域27英寸（2304分区）高阶旗舰机型也在推进中。自2019年布局至今，鸿利显示的背光产品已实现从<a href="https://m.elecfans.com/v/tag/3668/" target="_blank"><u>VR</u></a>、显示器到车载、TV等全尺寸覆盖。面对不同终端产品对OD、分区与可靠性的差异化需求，公司依托共通的底层技术平台，持续将前沿技术转化为高一致性、大规模商业交付的能力，为全球高端显示产品赋能。</p>]]></description></item>  </channel></rss>
